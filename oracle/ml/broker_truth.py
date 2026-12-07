@@ -94,7 +94,7 @@ def audit_activities(
                  if e.event_type in ("submitted", "fill", "partial_fill")
                  and e.broker_order_id}
         exit_ids = {e.broker_order_id for e in events
-                    if e.event_type == "exit" and e.broker_order_id}
+                    if e.event_type in ("exit", "exit_order_submitted") and e.broker_order_id}
         identities[did] = (entry, exit_ids)
         for oid in entry | exit_ids:
             owners[oid].add(did)
@@ -106,6 +106,7 @@ def audit_activities(
         entries, exits = identities[did]
         related = entries | exits
         reason = None
+        symbol = None
         entry_qty = exit_qty = None
         pnl_before_fees = pnl_after_fees = None
         fee_total = None
@@ -119,13 +120,14 @@ def audit_activities(
         else:
             a = [r for oid in entries for r in fills.get(oid, [])]
             b = [r for oid in exits for r in fills.get(oid, [])]
-            symbols = {r["symbol"] for r in a + b if r["symbol"]}
+            symbols = {r["symbol"] for r in a + b}
+            symbol = next(iter(symbols)) if len(symbols) == 1 else None
             entry_qty = sum(r["qty"] for r in a) if a else None
             exit_qty = sum(r["qty"] for r in b) if b else 0.0
             if not a or not b:
                 reason = "entry_or_exit_fills_missing"
             elif any(r["side"] != "buy" for r in a) or any(
-                    r["side"] != "sell" for r in b) or len(symbols) != 1:
+                    r["side"] != "sell" for r in b) or not symbol:
                 reason = "side_or_symbol_mismatch"
             else:
                 if not math.isclose(entry_qty, exit_qty, abs_tol=1e-8):
@@ -154,7 +156,7 @@ def audit_activities(
         counts[state] += 1
         if reason:
             counts[reason] += 1
-        decisions.append({"decision_id": did, "state": state, "reason": reason,
+        decisions.append({"decision_id": did, "symbol": symbol, "state": state, "reason": reason,
                           "entry_order_ids": sorted(entries),
                           "exit_order_ids": sorted(exits),
                           "entry_qty": entry_qty, "exit_qty": exit_qty,

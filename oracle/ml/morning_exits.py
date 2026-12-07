@@ -10,13 +10,17 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from zoneinfo import ZoneInfo
 
+from exit_replay import QuoteTick
 from oracle.ml import gbm
 from oracle.ml.backtest402 import compute_oof_gbm
 from oracle.ml.broker_truth import audit_activities
 from oracle.ml.ingest import connect, load_events
-from oracle.ml.morning_exit_paths import HORIZON, MAX_GAP, TTL, Tape, entry, exit_pair, finite
+from oracle.ml.morning_evidence import checkpoints, daily_health, link_order_export, matches_scan, primary, read_clock
+from oracle.ml.morning_exit_paths import (HORIZON, MAX_GAP, TTL, Tape, entry, exit_pair, finite,
+                                          full_quote_path, scan_exit_pair)
 from oracle.ml.paired_execution import _time
 from oracle.ml.replay import DEFAULT_HOLDOUT, gate_direction
+from oracle.ml.schema import parse_utc
 from oracle.ml.valuation import parse_occ_symbol
 
 ET = ZoneInfo("America/New_York")
@@ -46,7 +50,7 @@ def session_calendar(path):
 
 
 def gbm_predictions(dataset):
-    if not dataset.is_file():
+    if dataset is None or not dataset.is_file():
         return {}, {"status": "missing_dataset"}
     if not gbm.LGBM_AVAILABLE or gbm.LGBM_VERSION != gbm.LGBM_PINNED:
         return {}, {"status": "dependency_unavailable", "detail": gbm.LGBM_WHY}
@@ -59,7 +63,7 @@ def gbm_predictions(dataset):
     return keyed, report
 
 
-def observations(conn, sessions, quotes_dir, predictions):
+def observations(conn, sessions, quotes_dir, predictions, clocks):
     @lru_cache(maxsize=12)
     def tape_for(symbol):
         return Tape.read(quotes_dir / (symbol + ".jsonl"), symbol)
@@ -83,6 +87,13 @@ def observations(conn, sessions, quotes_dir, predictions):
         row = {"decision_id": did, "symbol": symbol, "time": at, "day": day, "band": band,
                "accepted": bool(snap["accepted"]), "gbm": "no_prediction", "tight": None,
                "entries": {}, "status": "eligible"}
+        extra = json.loads(snap["extra_json"] or "{}")
+        scan_id = extra.get("paper_scan_id")
+        origin = "legacy"
+        if extra.get("capture_stage") == "paper_pre_submit":
+            origin = "scheduler" if scan_id else "manual"
+        row.update(origin=origin, scan_id=scan_id, client_order_id=extra.get("client_order_id"), session_close=close,
+                   scan_matched=origin == "scheduler" and matches_scan(clocks[day].get(scan_id, {}), at))
         rows.append(row)
         if not row["accepted"]:
             row["status"] = "baseline_skip"
@@ -100,9 +111,17 @@ def observations(conn, sessions, quotes_dir, predictions):
             row["gbm"] = gate_direction(contract["option_type"], *pred[3])
         tape = tape_for(symbol)
         prior = tape.preceding(at)
+        observed = parse_utc(snap["quote_ts_utc"])
+        if prior is None and origin != "legacy" and observed:
+            age = (at - observed).total_seconds()
+            bid, ask = finite(snap["quote_bid"]), finite(snap["quote_ask"])
+            if 0 <= age <= MAX_GAP.total_seconds() and bid and ask and 0 < bid <= ask:
+                prior = QuoteTick(at.isoformat(), bid, ask, quote_age_s=age, provenance="decision_snapshot")
         if prior is None:
             row["status"] = "unresolved_decision_quote"
             continue
+        if origin == "scheduler":
+            row["full_quote_path"] = full_quote_path(tape, at, at + HORIZON)
         spread = (prior.ask - prior.bid) / ((prior.ask + prior.bid) / 2)
         row.update(spread_fraction=spread, tight=spread <= TIGHT_SPREAD + 1e-12)
         sizing = json.loads(snap["sizing_json"] or "{}")
@@ -120,7 +139,8 @@ def observations(conn, sessions, quotes_dir, predictions):
             row["status"] = "unresolved_size"
             continue
         row["qty"] = int(qty)
-        extra = json.loads(snap["extra_json"] or "{}")
+        checks = checkpoints(clocks[day], did) if row["scan_matched"] else []
+        arm_profit = finite(extra.get("trailing_arm_profit")) or 0.0
         gross = finite(extra.get("gross_expected_value"))
         if gross is None and finite(snap["ev"]) is not None and finite(extra.get("round_trip_costs")) is not None:
             gross = snap["ev"] + float(extra["round_trip_costs"])
@@ -132,15 +152,22 @@ def observations(conn, sessions, quotes_dir, predictions):
                         or levels["trailing_stop_distance"] >= 1 or levels["stop_loss_percent"] > 100):
                     fill["exits"] = {k: {"status": "unresolved_exit_levels"} for k in ("current", "patient")}
                 else:
-                    fill["exits"] = exit_pair(tape, fill, int(qty), levels)
+                    fill["exits"] = exit_pair(tape, fill, int(qty), levels, arm_profit)
+                    if row["scan_matched"]:
+                        fill["scan_exits"] = scan_exit_pair(tape, fill, int(qty), levels, checks, close, arm_profit)
+                        deadline = fill["at"] + HORIZON
+                        first_check = next((t for t, ok in checks if ok and t >= deadline), close)
+                        fill["scan_reserve_until"] = min(close, first_check + MAX_GAP + timedelta(seconds=1))
     return rows
 
 
-def admission(rows, selector, style):
+def admission(rows, selector, style, *, scan_timed=False):
     """Freeze risk capacity across exit/filter arms, without reinvesting winners."""
     fills = []
     for row in rows:
         fill = row["entries"].get(style, {})
+        if scan_timed and not row["scan_matched"]:
+            continue
         if fill.get("status") == "filled" and (selector == "baseline" or row["gbm"] == "pass"):
             fills.append((fill["at"], row["decision_id"], fill))
     active, skipped = [], {}
@@ -151,7 +178,10 @@ def admission(rows, selector, style):
         elif sum(cost for _, cost in active) + fill["cost"] > STARTING_CASH:
             skipped[did] = "cash"
         else:
-            active.append((at + HORIZON + MAX_GAP, fill["cost"]))
+            until = at + HORIZON + MAX_GAP
+            if scan_timed:
+                until = fill["scan_reserve_until"] if "scan_reserve_until" in fill else row["session_close"]
+            active.append((until, fill["cost"]))
     return skipped
 
 
@@ -199,20 +229,33 @@ def summarize(rows, sessions, selector, style, arm, skipped, uncertain_capacity)
     return {"counts": dict(states), "incomplete_sessions": sorted(incomplete), "costs": costs}
 
 
-def run(ledger, quotes_dir, calendar, dataset, paper_activities=None):
+def run(ledger, quotes_dir, calendar, dataset=None, paper_activities=None, paper_orders=None):
     missing = [k for k, ok in (("ledger", ledger.is_file()), ("quote_directory", quotes_dir.is_dir()),
                                ("calendar", calendar.is_file())) if not ok]
     if missing:
-        return {"status": "INSUFFICIENT_DATA", "missing": missing}
+        return {"status": "INSUFFICIENT_DATA", "missing": missing,
+                "primary_morning": {"status": "INSUFFICIENT_EVIDENCE"}, "daily_capture_health": {}}
     sessions = session_calendar(calendar)
     if not sessions:
-        return {"status": "INSUFFICIENT_DATA", "missing": ["sessions"]}
+        return {"status": "INSUFFICIENT_DATA", "missing": ["sessions"],
+                "primary_morning": {"status": "INSUFFICIENT_EVIDENCE"}, "daily_capture_health": {}}
     predictions, model_info = gbm_predictions(dataset)
     with closing(connect(str(ledger))) as conn:
-        rows = observations(conn, sessions, quotes_dir, predictions)
+        clocks = read_clock(conn, sessions)
+        rows = observations(conn, sessions, quotes_dir, predictions, clocks)
         truth = {"status": "not_supplied"}
-        if paper_activities:
+        if paper_activities or paper_orders or any(r["origin"] != "legacy" for r in rows):
             events, _ = load_events(conn)
+            for row in rows:
+                if row["origin"] != "legacy":
+                    row["paper_lifecycle"] = [
+                        {"event": e.event_type, "broker_order_id": e.broker_order_id, "status": e.status,
+                         "qty": e.qty, "price": e.price, "at": e.event_at}
+                        for e in events.get(row["decision_id"], [])]
+        if paper_orders:
+            with paper_orders.open() as fh:
+                link_order_export(rows, events, csv.DictReader(fh))
+        if paper_activities:
             with paper_activities.open() as fh:
                 audit = audit_activities(events, csv.DictReader(fh))
             ids = {row["decision_id"] for row in rows}
@@ -256,7 +299,13 @@ def run(ledger, quotes_dir, calendar, dataset, paper_activities=None):
             r["gbm"] for r in rows if r["accepted"]))}
     closed = report["baseline"]["market"]["current"]["counts"].get("closed", 0)
     status = "DESCRIPTIVE_REPLAY" if closed else "INSUFFICIENT_DATA"
-    return {"status": status, "protocol": {"horizon_minutes": HORIZON.total_seconds() / 60,
+    health = daily_health(rows, sessions, clocks)
+    comparison = primary(rows, sessions, health, truth, admission(rows, "baseline", "market", scan_timed=True),
+                         STARTING_CASH, FIRST_FORWARD)
+    if comparison["counts"].get("paired"):
+        status = "DESCRIPTIVE_REPLAY"
+    return {"status": status, "daily_capture_health": health, "primary_morning": comparison,
+            "protocol": {"horizon_minutes": HORIZON.total_seconds() / 60,
             "tight_spread_fraction": TIGHT_SPREAD, "slots": SLOTS, "capital_dollars": STARTING_CASH,
             "first_forward_session": FIRST_FORWARD}, "period": "forward" if min(sessions) >= FIRST_FORWARD else "retrospective",
             "sessions": sorted(sessions), "decisions": len(rows), "gbm_model": model_info,
@@ -266,16 +315,20 @@ def run(ledger, quotes_dir, calendar, dataset, paper_activities=None):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
-    for key in ("ledger", "quotes-dir", "calendar", "dataset", "out"):
+    for key in ("ledger", "quotes-dir", "calendar", "out"):
         ap.add_argument("--" + key, type=Path, required=True)
+    ap.add_argument("--dataset", type=Path, help="optional matching walk-forward GBM store")
+    ap.add_argument("--paper-orders", type=Path, help="optional orders_all.csv from the same paper account")
     ap.add_argument("--paper-activities", type=Path)
     args = ap.parse_args(argv)
-    result = run(args.ledger, args.quotes_dir, args.calendar, args.dataset, args.paper_activities)
+    result = run(args.ledger, args.quotes_dir, args.calendar, args.dataset, args.paper_activities, args.paper_orders)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile("w", dir=args.out.parent, delete=False) as fh:
         json.dump(result, fh, indent=2, sort_keys=True, allow_nan=False, default=lambda dt: dt.isoformat())
     Path(fh.name).replace(args.out)
-    print(json.dumps({k: result[k] for k in ("status", "decisions", "missing", "period") if k in result}))
+    summary = {k: result[k] for k in ("status", "decisions", "missing", "period", "daily_capture_health") if k in result}
+    summary["primary_verdict"] = result.get("primary_morning", {}).get("status", "INSUFFICIENT_EVIDENCE")
+    print(json.dumps(summary))
     return 2 if result["status"] == "INSUFFICIENT_DATA" else 0
 
 

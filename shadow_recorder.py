@@ -99,6 +99,7 @@ class ShadowRecorder:
         risk: Optional[Dict] = None,
         features: Optional[Dict] = None,
         evidence: Optional[Dict] = None,
+        decision_id: Optional[str] = None,
     ) -> Optional[str]:
         """Record a decision and return its decision_id. Never raises.
 
@@ -144,6 +145,7 @@ class ShadowRecorder:
             chosen_action = rule_action if analysis.get("should_trade", True) else SKIP
 
             decision_id = self.store.log_decision(
+                **({"decision_id": decision_id} if decision_id else {}),
                 symbol=symbol,
                 underlying=underlying,
                 strat=strat,

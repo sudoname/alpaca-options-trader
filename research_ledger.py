@@ -49,6 +49,12 @@ _SECRET_MARKERS = ("KEY", "SECRET", "TOKEN", "PASSWORD", "PASS", "WEBHOOK",
                    "CHAT_ID", "USERNAME", "EMAIL", "MFA", "PICKLE")
 
 _SCHEMA = """
+CREATE TABLE IF NOT EXISTS paper_scan_clock (
+    scan_id TEXT NOT NULL, kind TEXT NOT NULL, decision_id TEXT NOT NULL DEFAULT '',
+    observed_at TEXT NOT NULL,
+    PRIMARY KEY (scan_id, kind, decision_id)
+);
+CREATE INDEX IF NOT EXISTS ix_paper_clock_time ON paper_scan_clock(observed_at);
 CREATE TABLE IF NOT EXISTS snapshots (
     snapshot_id      TEXT PRIMARY KEY,
     decision_id      TEXT NOT NULL,

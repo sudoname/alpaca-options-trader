@@ -55,6 +55,7 @@ import uuid
 import argparse
 from datetime import datetime, date, time as dtime
 
+from research_capture import current_paper_scan_id, paper_scan, utc_now_iso
 from exit_manager import enforce_exit
 import json_store
 
@@ -811,6 +812,8 @@ class IntradayScheduler:
             except Exception as e:
                 log(f"[WARN] portfolio preview failed for {sym} (ignored): {e}")
 
+        if current_paper_scan_id():
+            opt.setdefault("underlying_price", price)
         return {"sym": sym, "direction": direction, "opt": opt,
                 "score": float(opt.get("score") or 0),
                 "underlying_price": price}
@@ -1033,7 +1036,7 @@ class IntradayScheduler:
         # group captured during this scan shares a stable correlation key.
         # Observe-only; the trader just stamps it into ledger rows.
         try:
-            self.trader.current_scan_id = str(uuid.uuid4())
+            self.trader.current_scan_id = current_paper_scan_id() or str(uuid.uuid4())
         except Exception:
             pass
         candidates = []
@@ -1206,11 +1209,18 @@ class IntradayScheduler:
             self._write_status(parsed)
             return parsed
 
+        with paper_scan(self.trader) as capture:
+            return self._scan_open(parsed, capture)
+
+    def _scan_open(self, parsed, capture):
         self._roll_session(session_key(parsed["next_close"]))
 
         # 1) manage exits first (threshold/trailing on all tracked trades)
         try:
+            sweep_started = utc_now_iso() if capture else None
             self.trader.monitor_positions()
+            if capture:
+                capture.on_scan_clock("exit_sweep", at=sweep_started)
         except Exception as e:
             log(f"[WARN] monitor_positions failed: {e}")
 
@@ -1278,6 +1288,8 @@ class IntradayScheduler:
         if in_entry_window(parsed["now"], parsed["next_close"],
                            start_et=self.cfg.entry_start_et,
                            cutoff_min=self.cfg.entry_cutoff_min):
+            if capture:
+                capture.on_scan_clock("entry_window" if self.cfg.armed else "dry_run")
             candidates = []
             if self.trades_today >= self.cfg.max_new_trades_per_day:
                 log(f"[CAP] reached max_new_trades_per_day={self.cfg.max_new_trades_per_day}")

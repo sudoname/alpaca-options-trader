@@ -1268,7 +1268,7 @@ class SmartOptionsTrader:
 
         return False
 
-    def _await_fill(self, order_id):
+    def _await_fill(self, order_id, *, on_update=None):
         """Poll an order until it reaches a terminal state or the wait expires.
 
         Returns the latest order dict (or None). Lets the caller read the REAL
@@ -1285,6 +1285,8 @@ class SmartOptionsTrader:
                                     headers=self.headers)
                 if resp.status_code == 200:
                     latest = resp.json()
+                    if on_update and latest.get('status') == 'partially_filled':
+                        on_update(latest)
                     if latest.get('status') in terminal:
                         return latest
             except Exception:
@@ -1676,6 +1678,7 @@ class SmartOptionsTrader:
                             'ask': ask,
                             'mid': (bid + ask) / 2 if (bid > 0 and ask > 0) else (ask if ask > 0 else bid),
                             'ts': quote.get('t'),
+                            'bid_size': quote.get('bs'), 'ask_size': quote.get('as'),
                         }
 
             print(f"[OPTION PRICE] No quote data for {symbol}, status: {response.status_code}")
@@ -3370,6 +3373,22 @@ class SmartOptionsTrader:
             'asset_class': 'us_option'
         }
 
+        paper_intent = None
+        intended_qty = order_quantity
+        capture = getattr(self, 'research_capture', None)
+        if capture and getattr(self, 'paper', False) is True:
+            try:
+                from oracle.ml.attribution import make_client_order_id
+                paper_intent = capture.on_paper_intent(
+                    option, underlying_symbol, current_option_price, intended_qty, dynamic_levels,
+                    risk_verdict, self._candidate_extra(option), getattr(self, 'trailing_arm_profit_pct', 0))
+                if paper_intent:
+                    order_data['client_order_id'] = make_client_order_id(paper_intent)
+            except Exception as exc:
+                print(f"[LEDGER] paper intent unavailable: {exc}")
+            if not paper_intent:
+                capture.on_scan_clock("intent_capture_failed")
+
         # Network/API failures must never crash the caller (fail-safe to None).
         try:
             response = requests.post(
@@ -3394,14 +3413,28 @@ class SmartOptionsTrader:
                 return None
             order_id = order.get('id')
 
+            if paper_intent:
+                capture.on_order_submitted(paper_intent, order_id, qty=intended_qty,
+                                           event_at=order.get('submitted_at'))
             # Confirm the fill instead of assuming the quote ask: read the REAL
             # filled_avg_price / filled_qty, and handle rejected/partial fills.
-            filled = self._await_fill(order_id) or order
+            if paper_intent:
+                def record_progress(update):
+                    capture.on_order_status(paper_intent, order_id, update.get('status'),
+                                            update.get('updated_at'), qty=update.get('filled_qty'),
+                                            price=update.get('filled_avg_price'))
+                filled = self._await_fill(order_id, on_update=record_progress) or order
+            else:
+                filled = self._await_fill(order_id) or order
             status = filled.get('status')
             try:
                 filled_qty = float(filled.get('filled_qty', 0) or 0)
             except (TypeError, ValueError):
                 filled_qty = 0.0
+
+            if paper_intent and status:
+                capture.on_order_status(paper_intent, order_id, status,
+                                        filled.get('canceled_at') or filled.get('updated_at'))
 
             if status in ('rejected', 'canceled', 'expired') and filled_qty <= 0:
                 print(f"[FILL] Order {order_id} {status} with no fill; no position opened.")
@@ -3412,7 +3445,7 @@ class SmartOptionsTrader:
                 # attempt is evidence, not silence.
                 if getattr(self, 'research_capture', None):
                     try:
-                        _did = self.research_capture.on_candidate(
+                        _did = paper_intent or self.research_capture.on_candidate(
                             decision_id=None, accepted=True,
                             symbol=option.get('symbol'),
                             underlying=underlying_symbol,
@@ -3423,12 +3456,12 @@ class SmartOptionsTrader:
                             sizing={'qty': order_quantity},
                             risk=risk_verdict,
                             dynamic_levels=dynamic_levels)
-                        self.research_capture.on_order_submitted(
-                            _did, order_id, qty=order_quantity,
-                            event_at=(filled or {}).get('submitted_at'))
-                        self.research_capture.on_broker_reject(
-                            _did, order_id, status=status,
-                            reason=f'broker_{status}_no_fill')
+                        if not paper_intent:
+                            self.research_capture.on_order_submitted(
+                                _did, order_id, qty=order_quantity, event_at=(filled or {}).get('submitted_at'))
+                        if not paper_intent or status == 'rejected':
+                            self.research_capture.on_broker_reject(
+                                _did, order_id, status=status, reason=f'broker_{status}_no_fill')
                     except Exception:
                         pass
                 return None
@@ -3608,6 +3641,7 @@ class SmartOptionsTrader:
                     except Exception:
                         pass
                     decision_id = self.shadow_recorder.on_decision(
+                        **({"decision_id": paper_intent} if paper_intent else {}),
                         symbol=option['symbol'],
                         underlying=underlying_symbol,
                         analysis=analysis_ctx,
@@ -3647,7 +3681,7 @@ class SmartOptionsTrader:
             if getattr(self, 'research_capture', None):
                 try:
                     _metrics = trade_info.get('metrics') or {}
-                    _did = self.research_capture.on_candidate(
+                    _did = paper_intent or self.research_capture.on_candidate(
                         decision_id=trade_info.get('decision_id'),
                         accepted=True,
                         symbol=option['symbol'],
@@ -3670,15 +3704,15 @@ class SmartOptionsTrader:
                         extra=self._candidate_extra(option))
                     if _did and not trade_info.get('decision_id'):
                         trade_info['decision_id'] = _did
-                    self.research_capture.on_order_submitted(
-                        _did, order_id, qty=order_quantity,
-                        limit_price=entry_price,
-                        event_at=filled.get('submitted_at'))
+                    if not paper_intent:
+                        self.research_capture.on_order_submitted(
+                            _did, order_id, qty=order_quantity, limit_price=entry_price,
+                            event_at=filled.get('submitted_at'))
                     if filled_qty > 0:
                         self.research_capture.on_fill(
                             _did, order_id, qty=filled_qty, price=fill_price,
                             status=status,
-                            partial=(status == 'partially_filled'),
+                            partial=(status == 'partially_filled' or filled_qty < intended_qty),
                             event_at=filled.get('filled_at'))
                 except Exception:
                     pass
@@ -3702,7 +3736,7 @@ class SmartOptionsTrader:
         # Snapshot + reject event so the attempt is evidence, not silence.
         if getattr(self, 'research_capture', None):
             try:
-                _did = self.research_capture.on_candidate(
+                _did = paper_intent or self.research_capture.on_candidate(
                     decision_id=None, accepted=True,
                     symbol=option.get('symbol'),
                     underlying=underlying_symbol,
@@ -3865,6 +3899,10 @@ class SmartOptionsTrader:
             current_price = float(position['current_price']) if position['current_price'] else 0
             entry_price = trade['entry_price']
 
+            paper_capture = getattr(self, 'research_capture', None) if getattr(self, 'paper', False) is True else None
+            if paper_capture and trade.get('decision_id'):
+                paper_capture.on_scan_clock("position_check" if current_price > 0 else "position_unavailable",
+                                            trade['decision_id'])
             if current_price == 0:
                 updated_trades.append(trade)
                 continue
@@ -4098,7 +4136,13 @@ class SmartOptionsTrader:
                 'asset_class': 'us_option'
             }
 
-            requests.post(f"{self.base_url}/v2/orders", headers=self.headers, json=order_data)
+            response = requests.post(f"{self.base_url}/v2/orders", headers=self.headers, json=order_data)
+            if getattr(self, 'paper', False) is True and getattr(self, 'research_capture', None):
+                try:
+                    self.research_capture.on_exit_order(trade.get('decision_id'), response.json().get('id'),
+                                                        qty_to_close)
+                except Exception:
+                    pass
             print(f"[PARTIAL CLOSE] Closed {qty_to_close} contracts at +20% profit")
 
     def close_position(self, trade: Dict, position: Dict, reason: str):
@@ -4141,9 +4185,11 @@ class SmartOptionsTrader:
         # any parse problem returns None and booking stays mark-derived.
         try:
             oid = (resp.json() or {}).get('id')
-            return oid if isinstance(oid, str) and oid else None
         except Exception:
             return None
+        if oid and getattr(self, 'paper', False) is True and getattr(self, 'research_capture', None):
+            self.research_capture.on_exit_order(trade.get('decision_id'), oid, order_data['qty'])
+        return oid if isinstance(oid, str) and oid else None
 
     @staticmethod
     def direction_from_occ(occ_symbol: str) -> Optional[str]:
