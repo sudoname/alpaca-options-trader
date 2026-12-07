@@ -21,6 +21,34 @@ mutate the objects they are given, and never talk to a broker.
 import hashlib
 from typing import Dict, List, Optional
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+from uuid import uuid4
+
+from research_ledger import utc_now_iso
+
+_paper_scan_id = ContextVar("paper_scan_id", default=None)
+
+
+def current_paper_scan_id():
+    return _paper_scan_id.get()
+
+
+@contextmanager
+def paper_scan(trader):
+    capture = getattr(trader, "research_capture", None) if getattr(trader, "paper", False) is True else None
+    scan_id = str(uuid4()) if capture else None
+    token = _paper_scan_id.set(scan_id)
+    try:
+        if capture:
+            capture.on_scan_clock("scan")
+        yield capture
+        if capture:
+            capture.on_scan_clock("finished")
+    finally:
+        _paper_scan_id.reset(token)
+
+
 FLAG = "ENABLE_DECISION_LEDGER"
 LEDGER_PATH_KEY = "DECISION_LEDGER_PATH"
 DEFAULT_LEDGER_PATH = "research_ledger.db"
@@ -114,6 +142,63 @@ class ResearchCapture:
         return self.enabled and self._ledger is not None
 
     # ---------------------------------------------------------------- hooks
+    def on_scan_clock(self, kind, decision_id="", at=None):
+        scan_id = _paper_scan_id.get()
+        if not scan_id or not self._ready():
+            return
+        try:
+            with self._ledger.conn:
+                self._ledger.conn.execute(
+                    "INSERT OR IGNORE INTO paper_scan_clock VALUES (?,?,?,?)",
+                    (scan_id, kind, decision_id or "", at or utc_now_iso()))
+        except Exception:
+            self._drop("on_scan_clock")
+
+    def on_paper_intent(self, option, underlying, quote, qty, levels, risk, extra, arm_profit):
+        """Record the paper request before POST, independently of the broker result."""
+        if not self._ready():
+            return None
+        from entry_ev_stamp import compute_entry_stamp
+        from oracle.ml.attribution import make_client_order_id
+        did = str(uuid4())
+        try:
+            stamp = compute_entry_stamp(option, levels, quote["ask"], qty,
+                                        bid=quote["bid"], ask=quote["ask"]) or {}
+        except Exception:
+            stamp = {}
+        return self.on_candidate(
+            decision_id=did, accepted=True, symbol=option["symbol"], underlying=underlying,
+            quote=quote, sizing={"qty": qty}, dynamic_levels=levels, risk=risk,
+            underlying_price=option.get("underlying_price"),
+            direction=(option.get("type") or "call").upper(), score=option.get("score"),
+            greeks={k: option.get(k) for k in ("iv", "delta", "gamma", "theta", "vega")},
+            signals={"momentum": levels.get("momentum"), "volatility": levels.get("volatility")},
+            regime=levels.get("market_regime"), p_win=stamp.get("probability_of_profit"),
+            ev=stamp.get("expected_value"),
+            extra={**(extra or {}), **{k: stamp[k] for k in ("gross_expected_value", "round_trip_costs")
+                                       if stamp.get(k) is not None},
+                   "capture_stage": "paper_pre_submit", "paper_scan_id": _paper_scan_id.get(),
+                   "trailing_arm_profit": arm_profit, "client_order_id": make_client_order_id(did)})
+
+    def on_exit_order(self, did, order_id, qty):
+        if not self._ready() or not did or not order_id:
+            return
+        try:
+            self._ledger.record_event(decision_id=did, event_type="exit_order_submitted",
+                                      broker_order_id=order_id, qty=qty, source="paper_hook")
+        except Exception:
+            self._drop("on_exit_order")
+
+    def on_order_status(self, decision_id, order_id, status, at=None, *, qty=None, price=None):
+        if not self._ready() or not decision_id:
+            return
+        try:
+            self._ledger.record_event(decision_id=decision_id, broker_order_id=order_id,
+                event_type="cancel" if status in ("canceled", "expired", "done_for_day") else "order_status",
+                status=status, event_at=at, qty=qty, price=price, dedupe_tag=status, source="paper_hook")
+        except Exception:
+            self._drop("on_order_status")
+
     def on_candidate(
         self, *,
         decision_id: Optional[str],
