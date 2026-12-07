@@ -98,6 +98,7 @@ class ShadowRecorder:
         gate_overrides: Optional[Dict] = None,
         risk: Optional[Dict] = None,
         features: Optional[Dict] = None,
+        features_extra: Optional[Dict] = None,
         evidence: Optional[Dict] = None,
         decision_id: Optional[str] = None,
     ) -> Optional[str]:
@@ -107,6 +108,12 @@ class ShadowRecorder:
         ``evidence_context.compute_evidence``) is merged into ``features`` under an
         ``"evidence"`` namespace so it lands in ``episodes.db.features_json`` with no
         schema change. It is purely advisory and never affects the trade.
+
+        ``features_extra`` merges additional top-level namespaces (e.g. the
+        ``"capskip"`` contract/entry-ask block for option-repriced skip
+        counterfactuals) into the *computed* features without replacing them —
+        unlike ``features``, which substitutes the whole blob and would drop
+        the recorder's own ``state_key``/``feature_version`` used by RL replay.
         """
         try:
             strat = strat or self.strat_name
@@ -116,6 +123,12 @@ class ShadowRecorder:
             feats = features or self._features_from_analysis(
                 analysis, as_of, symbol, strat, pdt_remaining, day_of_week
             )
+            if features_extra:
+                try:
+                    feats = dict(feats)
+                    feats.update(features_extra)
+                except Exception:
+                    pass
             if evidence:
                 try:
                     feats = dict(feats)

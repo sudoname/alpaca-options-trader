@@ -13,6 +13,17 @@ Each SKIP row carries a *counterfactual* net_pnl_pct (what the skipped
 contract would have returned), so policies that take trades the live system
 blocked can still be scored.
 
+P&L spaces — the store holds two incompatible units and this report never
+mixes them:
+  option space      realized trades, plus counterfactuals repriced on the
+                    option itself (outcome `capskip_resolved` or
+                    `skip_resolved_option`). Comparable to traded P&L.
+  underlying space  legacy `skip_resolved` counterfactuals: the forward
+                    *underlying* % move (|mean| ~1.4%) — NOT comparable to
+                    option returns (|mean| ~30%). These rows are excluded
+                    from every dollar/expectancy aggregate and only appear
+                    in a separate direction hit-rate line.
+
 Assumptions (printed with the report):
   * equal notional per trade (default $1,000), no compounding, no concurrency
     or capital limits;
@@ -76,13 +87,23 @@ def load_episodes(db_path: str, since: str | None = None,
                 state = state.replace("dow=na", f"dow={dow}")
             except ValueError:
                 pass
+        counterfactual = chosen == "SKIP"
+        # Which unit is net_pnl_pct in? Realized trades and option-repriced
+        # counterfactuals are option-space; legacy skip_resolved rows are the
+        # forward UNDERLYING move and must never be aggregated with the rest.
+        if not counterfactual or r["outcome"] in (
+                "capskip_resolved", "skip_resolved_option"):
+            space = "option"
+        else:
+            space = "underlying"
         eps.append({
             "as_of": r["as_of"],
             "underlying": r["underlying"] or r["symbol"],
             "chosen": chosen,
             "candidate": candidate,
             "pnl": float(r["net_pnl_pct"]),
-            "counterfactual": chosen == "SKIP",
+            "counterfactual": counterfactual,
+            "space": space,
             "state_key": state,
             "state_key_raw": gate.get("state_key"),
             "regime": ev.get("regime_label"),
@@ -193,10 +214,18 @@ def main() -> int:
     print(f"episodes with resolved P&L and a candidate direction: {len(eps)}")
     print(f"Q-table states loaded: {len(qtable)}")
 
+    # Never aggregate underlying-space counterfactuals with option returns.
+    opt_eps = [e for e in eps if e["space"] == "option"]
+    und_eps = [e for e in eps if e["space"] == "underlying"]
+    if und_eps:
+        print(f"underlying-space skip counterfactuals excluded from P&L "
+              f"aggregates: {len(und_eps)} (direction hit-rate reported "
+              f"separately)")
+
     policies = ("actual", "trade_all", "qtable", "qtable_pos")
     results, taken = {}, {}
     for pol in policies:
-        taken[pol] = [e for e in eps if decide(pol, e, qtable)]
+        taken[pol] = [e for e in opt_eps if decide(pol, e, qtable)]
         results[pol] = score(taken[pol], args.notional)
 
     hdr = (f"{'policy':<11}{'trades':>7}{'CF%':>6}{'win%':>7}{'avgW%':>8}"
@@ -218,16 +247,30 @@ def main() -> int:
               f"{s['total_pnl_dollars']:>+11.0f}"
               f"{s['max_drawdown_dollars']:>9.0f}")
 
-    # gate value: what the gates let through vs what they blocked
-    traded = [e for e in eps if not e["counterfactual"]]
-    blocked = [e for e in eps if e["counterfactual"]]
-    if traded and blocked:
+    # gate value: what the gates let through vs what they blocked.
+    # Only option-space counterfactuals are unit-compatible with traded P&L;
+    # legacy underlying-space skips get a direction hit-rate line instead
+    # (comparing their raw % to option returns was the old unit-mixing bug).
+    traded = [e for e in opt_eps if not e["counterfactual"]]
+    blocked_opt = [e for e in opt_eps if e["counterfactual"]]
+    print("\n== gate value (option space only) ==")
+    if traded:
         mt = sum(e["pnl"] for e in traded) / len(traded)
-        mb = sum(e["pnl"] for e in blocked) / len(blocked)
-        print("\n== gate value ==")
         print(f"traded  mean P&L: {mt:+.2f}%  (n={len(traded)})")
-        print(f"blocked mean P&L: {mb:+.2f}%  (n={len(blocked)}, counterfactual)")
-        print(f"gate edge per decision: {mt - mb:+.2f} pct-points")
+    if blocked_opt:
+        mb = sum(e["pnl"] for e in blocked_opt) / len(blocked_opt)
+        print(f"blocked mean P&L: {mb:+.2f}%  (n={len(blocked_opt)}, "
+              f"option-repriced counterfactual)")
+        if traded:
+            print(f"gate edge per decision: {mt - mb:+.2f} pct-points")
+    else:
+        print("blocked: no option-repriced counterfactuals yet "
+              "(capskip_resolved / skip_resolved_option)")
+    if und_eps:
+        hits = sum(1 for e in und_eps if e["pnl"] > 0)
+        print(f"blocked direction hit-rate (underlying space, NOT P&L-"
+              f"comparable): {100.0 * hits / len(und_eps):.1f}% "
+              f"of {len(und_eps)} skips would have moved favourably")
 
     print("\n== realized trades by underlying (top 8) ==")
     for name, n, mean, wr in breakdown(traded, "underlying"):
@@ -237,12 +280,16 @@ def main() -> int:
         print(f"  {str(name):<16} n={n:<5} mean={mean:+7.2f}%  win={100*wr:4.1f}%")
 
     print("\ncaveats: counterfactual P&L is mark-derived (optimistic); equal "
-          "notional per trade;\nno capital/concurrency limits; paper fills.")
+          "notional per trade;\nno capital/concurrency limits; paper fills; "
+          "underlying-space skip counterfactuals\nare excluded from all "
+          "dollar/expectancy aggregates.")
 
     if args.json:
         with open(args.json, "w", encoding="utf-8") as fh:
             json.dump({"db": args.db, "qtable": args.qtable,
-                       "notional": args.notional, "results": results},
+                       "notional": args.notional,
+                       "excluded_underlying_space_cf": len(und_eps),
+                       "results": results},
                       fh, indent=2)
         print(f"wrote {args.json}")
     return 0

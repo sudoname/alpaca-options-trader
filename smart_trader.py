@@ -592,17 +592,22 @@ class SmartOptionsTrader:
         # Never blocks or alters an order. Default off -> byte-identical behavior.
         self.record_capskip_cf = _flag('RECORD_CAPSKIP_CF')
 
-        # Load profit/loss thresholds from .env with defaults
+        # Load profit/loss thresholds from .env with defaults.
+        # MAX_STOP_LOSS default 0.25 -> 0.15 (2026-12): post-fix episodes still
+        # realized -20.8% avg under the 0.25 clamp; the production .env has run
+        # 0.15 and December stops median -15.1%, right at the cap.
         self.base_stop_loss = float(env_vars.get('BASE_STOP_LOSS', '0.10'))
         self.base_take_profit = float(env_vars.get('BASE_TAKE_PROFIT', '0.20'))
-        self.max_stop_loss = float(env_vars.get('MAX_STOP_LOSS', '0.25'))
+        self.max_stop_loss = float(env_vars.get('MAX_STOP_LOSS', '0.15'))
         self.max_take_profit = float(env_vars.get('MAX_TAKE_PROFIT', '0.50'))
         self.trailing_stop_distance = float(env_vars.get('TRAILING_STOP_DISTANCE', '0.05'))
         # Trailing stop arms only after this much profit (fraction of entry).
         # 0 = legacy: any tick above entry arms it, which converts long-barrier
         # trades into ~-trailing_distance scratches on the first wobble.
+        # Default 0 -> 0.15 (2026-12) to match the production .env: the trade
+        # must earn +15% before trailing protection caps it.
         self.trailing_arm_profit_pct = float(
-            env_vars.get('TRAILING_ARM_PROFIT_PCT', '0'))
+            env_vars.get('TRAILING_ARM_PROFIT_PCT', '0.15'))
         # Signal-based exits (momentum reversal / vol spike / regime change /
         # profit giveback / pullback-from-high) in should_exit_dynamically.
         # Disable (=0) to let positions run their stop/target race.
@@ -645,12 +650,20 @@ class SmartOptionsTrader:
         # BID so it fires on true exit value and earlier. Only ADDS a stop exit;
         # never suppresses an existing mark-based exit. Missing quote -> falls
         # through to the existing mark path.
-        self.use_bid_triggered_stops = _flag('USE_BID_TRIGGERED_STOPS')
+        # Default ON since 2026-12: live since 2026-07-26 on the paper account;
+        # stop-bucket realized avg improved -70.1% -> -20.8% with the trailing
+        # control staying green. Set the env var to 0/false to disable.
+        self.use_bid_triggered_stops = str(env_vars.get(
+            'USE_BID_TRIGGERED_STOPS', 'true')).strip().lower() in (
+            '1', 'true', 'yes', 'on')
         # USE_LIMIT_EXITS: close positions with a marketable-limit sell at
         # bid*(1 - LIMIT_EXIT_SLIP_PCT) instead of a plain market sell, so a
         # stopped-out exit fills at the bid in normal conditions but can't sweep
         # the book to an arbitrarily bad fill. Missing bid -> market fallback.
-        self.use_limit_exits = _flag('USE_LIMIT_EXITS')
+        # Default ON since 2026-12 (same evidence window as above).
+        self.use_limit_exits = str(env_vars.get(
+            'USE_LIMIT_EXITS', 'true')).strip().lower() in (
+            '1', 'true', 'yes', 'on')
         # How far THROUGH the bid the marketable limit is placed (fraction of
         # bid). Aggressive enough to fill at the bid normally; caps tail slippage.
         self.limit_exit_slip_pct = _f2('LIMIT_EXIT_SLIP_PCT', 0.03)

@@ -21,6 +21,16 @@ the shadow recorder). After `horizon_min` wall-clock minutes the resolver fetche
 the current underlying price and records the counterfactual as the row's outcome
 (`gross_pnl_pct == net_pnl_pct`, since a skip has no execution cost).
 
+Option-repriced path: when the row's features carry a ``capskip`` block with the
+would-be `contract` (OCC symbol) and `entry_ask` (stamped by the scheduler's
+blocked-entry capture) AND an `option_price_fn` is supplied, the resolver
+reprices the *option itself* -- entry at the recorded ask, exit at the current
+quote mid -- and records `outcome="skip_resolved_option"`. That counterfactual
+lives in the same P&L space as traded option episodes and is directly comparable
+to realized returns. The underlying-space `skip_resolved` outcome remains the
+fallback when the block is absent or the option can no longer be quoted (e.g.
+expired contract), so no due row is ever left stuck.
+
 Pure stdlib + the EpisodeStore interface; the math is fully testable with no
 network (inject a stub `price_fn`). Every step is defensive: a single bad row
 never aborts the batch.
@@ -89,13 +99,23 @@ def resolve_due_skips(
     price_fn: Callable[[str], Optional[float]],
     horizon_min: float = 390.0,
     now: Optional[datetime] = None,
+    option_price_fn: Optional[Callable[[str], object]] = None,
 ) -> int:
     """Resolve open SKIP rows older than `horizon_min` with a counterfactual.
 
-    For each due row: read the would-be direction + the entry underlying price,
-    fetch the current underlying price via `price_fn`, compute the forward
-    return, and write it as the outcome. Returns the number resolved.
+    For each due row: if the features carry a ``capskip`` block (contract +
+    entry_ask) and `option_price_fn` is supplied, reprice the option (entry at
+    the recorded ask, exit at the current quote mid) and record
+    `skip_resolved_option` -- same P&L space as traded episodes. Otherwise fall
+    back to the underlying-space forward return via `price_fn` and record
+    `skip_resolved`. Returns the number resolved.
+
+    `option_price_fn` takes an OCC symbol and returns a quote (dict with
+    bid/ask/mid, or a bare number); `_exit_mid_from_quote` normalises it.
     """
+    # Local import: capskip_cf is pure stdlib and does not import this module.
+    from capskip_cf import _capskip_block, _exit_mid_from_quote, option_cf_return
+
     now = now or datetime.now()
     try:
         rows: List[Dict] = store.open_skips()
@@ -104,6 +124,7 @@ def resolve_due_skips(
 
     resolved = 0
     price_cache: Dict[str, Optional[float]] = {}
+    opt_cache: Dict[str, Optional[float]] = {}
     for row in rows:
         try:
             # The option-repriced cap-skip class (mode='cap-skip-cf') is resolved
@@ -114,6 +135,39 @@ def resolve_due_skips(
             age = _age_minutes(row.get("created_at"), now)
             if age is None or age < horizon_min:
                 continue
+
+            # --- option-repriced path (preferred when available) ---------- #
+            if option_price_fn is not None:
+                block = _capskip_block(row.get("features_json")) or {}
+                contract = block.get("contract")
+                entry_ask = block.get("entry_ask")
+                if contract and entry_ask is not None:
+                    if contract not in opt_cache:
+                        try:
+                            opt_cache[contract] = _exit_mid_from_quote(
+                                option_price_fn(contract))
+                        except Exception:
+                            opt_cache[contract] = None
+                    exit_mid = opt_cache[contract]
+                    cf_opt = option_cf_return(entry_ask, exit_mid)
+                    if cf_opt is not None:
+                        ok = store.record_outcome(
+                            row.get("decision_id"),
+                            exit_price=exit_mid,
+                            gross_pnl_pct=cf_opt,
+                            net_pnl_pct=cf_opt,
+                            net_pnl_dollars=0.0,
+                            hold_days=int(round(horizon_min / 390.0)) or 1,
+                            outcome="skip_resolved_option",
+                            closed_at=now.isoformat(),
+                        )
+                        if ok:
+                            resolved += 1
+                        continue
+                    # Reprice failed (expired/unquotable contract or bad ask):
+                    # fall through to the underlying-space fallback so the row
+                    # is never left stuck open.
+
             entry = _entry_price_from_features(row.get("features_json"))
             if entry is None:
                 continue
@@ -237,6 +291,77 @@ def _self_test() -> int:
     n2 = resolve_due_skips(store, lambda s: 100.0, horizon_min=390)
     if n2 != 0:
         print("FAIL: row with no entry price should not resolve", n2); ok = False
+
+    # --- option-repriced path --------------------------------------------- #
+    def feats_opt(px, contract, ask):
+        f = feats(px)
+        f["capskip"] = {"entry_ask": ask, "direction": "call",
+                        "contract": contract, "blocked": True}
+        return f
+
+    def backdate(did):
+        store.conn.execute(
+            "UPDATE episodes SET created_at=? WHERE decision_id=?",
+            ((datetime.now() - timedelta(minutes=500)).isoformat(), did),
+        )
+        store.conn.commit()
+
+    # Blocked row carrying the contract + entry ask: resolves in OPTION space
+    # (ask 2.00 -> mid 1.50 = -25%), not the underlying move (100 -> 110 = +10%).
+    opt_skip = store.log_decision(
+        symbol="SPY260101C00500000", underlying="SPY", strat="t",
+        features=feats_opt(100.0, "SPY260101C00500000", 2.0),
+        quote=None, modeled_cost=None, rule_action="CALL", rule_confidence=0.0,
+        gate=None, chosen_action="SKIP", qty=1, mode="live-paper-blocked",
+    )
+    backdate(opt_skip)
+    # Same shape, but the contract can no longer be quoted: must fall back to
+    # the underlying-space counterfactual instead of staying stuck open.
+    dead_skip = store.log_decision(
+        symbol="QQQ260101C00400000", underlying="QQQ", strat="t",
+        features=feats_opt(100.0, "QQQ260101C00400000", 2.0),
+        quote=None, modeled_cost=None, rule_action="PUT", rule_confidence=0.0,
+        gate=None, chosen_action="SKIP", qty=1, mode="live-paper-blocked",
+    )
+    backdate(dead_skip)
+
+    quotes = {"SPY260101C00500000": {"bid": 1.4, "ask": 1.6, "mid": 1.5}}
+    n3 = resolve_due_skips(
+        store, lambda s: prices.get(s), horizon_min=390,
+        option_price_fn=lambda c: quotes.get(c),
+    )
+    if n3 != 2:
+        print("FAIL: option skip + fallback skip should both resolve", n3); ok = False
+    rows = {r["decision_id"]: r for r in store._rows("SELECT * FROM episodes")}
+    if rows[opt_skip]["outcome"] != "skip_resolved_option":
+        print("FAIL: contract-carrying skip should resolve in option space",
+              rows[opt_skip]["outcome"]); ok = False
+    if abs((rows[opt_skip]["net_pnl_pct"] or 0) - (-25.0)) > 1e-9:
+        print("FAIL: option CF ask 2.00 -> mid 1.50 should be -25%",
+              rows[opt_skip]["net_pnl_pct"]); ok = False
+    if rows[dead_skip]["outcome"] != "skip_resolved":
+        print("FAIL: unquotable contract should fall back to underlying space",
+              rows[dead_skip]["outcome"]); ok = False
+    if abs((rows[dead_skip]["net_pnl_pct"] or 0) - (-10.0)) > 1e-9:
+        print("FAIL: PUT fallback for 100->110 should be -10%",
+              rows[dead_skip]["net_pnl_pct"]); ok = False
+
+    # Without option_price_fn the same capskip-carrying row resolves in
+    # underlying space (legacy behaviour unchanged).
+    legacy = store.log_decision(
+        symbol="IWM260101C00200000", underlying="IWM", strat="t",
+        features=feats_opt(100.0, "IWM260101C00200000", 2.0),
+        quote=None, modeled_cost=None, rule_action="CALL", rule_confidence=0.0,
+        gate=None, chosen_action="SKIP", qty=1, mode="live-paper-blocked",
+    )
+    backdate(legacy)
+    n4 = resolve_due_skips(store, lambda s: prices.get(s), horizon_min=390)
+    if n4 != 1:
+        print("FAIL: legacy call (no option_price_fn) should resolve one", n4); ok = False
+    rows = {r["decision_id"]: r for r in store._rows("SELECT * FROM episodes")}
+    if rows[legacy]["outcome"] != "skip_resolved":
+        print("FAIL: without option_price_fn outcome stays underlying-space",
+              rows[legacy]["outcome"]); ok = False
 
     store.close()
     print("skip_counterfactual self-test:", "PASS" if ok else "FAIL")

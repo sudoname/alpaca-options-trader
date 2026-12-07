@@ -35,6 +35,7 @@ in select_best_option, and MAX_NEW_TRADES_PER_DAY still bounds actual entries.
 Env overrides (read from .env via the same manual parse smart_trader uses):
   SCHEDULER_SYMBOLS=SPY,QQQ   SCHEDULER_QTY=1
   SCHEDULER_INCLUDE_SCREENER=1   SCHEDULER_MAX_SYMBOLS=12
+  SCHEDULER_EXCLUDE_SYMBOLS=SOFI,RIVN,IONQ   # blocklist; set empty to disable
   SCAN_INTERVAL_MIN=15        ENTRY_START_ET=09:45
   ENTRY_CUTOFF_MIN_BEFORE_CLOSE=60   EOD_CLOSE_MIN_BEFORE_CLOSE=15
   EOD_CLOSE_ENABLED=1         MAX_HOLD_DAYS=0
@@ -113,6 +114,17 @@ class Config:
         # this Config stays deterministic for --selftest (no file read here).
         self.include_screener = _truthy(get("SCHEDULER_INCLUDE_SCREENER", "1"))
         self.max_symbols = int(get("SCHEDULER_MAX_SYMBOLS", "12"))
+        # Underlying blocklist applied to the merged universe (base + screener).
+        # Default names are the persistent realized losers in episodes.db
+        # (Jun-Dec 2026: SOFI -18.5% mean over 84 trades, RIVN -15.9%/95,
+        # IONQ -9.3%/95 — negative under the passive counterfactual too, so the
+        # drag is the names, not just the exit engine). Override with
+        # SCHEDULER_EXCLUDE_SYMBOLS=... ; set it empty to disable the filter.
+        self.exclude_symbols = {
+            s.strip().upper() for s in
+            get("SCHEDULER_EXCLUDE_SYMBOLS", "SOFI,RIVN,IONQ").split(",")
+            if s.strip()
+        }
         self.qty = int(get("SCHEDULER_QTY", "1"))
         self.scan_interval_min = float(get("SCAN_INTERVAL_MIN", "15"))
         self.entry_start_et = _parse_hhmm(get("ENTRY_START_ET", "09:45"))
@@ -460,15 +472,17 @@ class IntradayScheduler:
     # -- trading universe ---------------------------------------------------- #
     def _refresh_universe(self):
         """Rebuild the active universe = base symbols + screener picks, deduped,
-        order-preserving, capped at cfg.max_symbols. Over-budget or illiquid
-        names self-skip later in select_best_option, so a wide list is safe."""
+        order-preserving, minus cfg.exclude_symbols (persistent realized losers),
+        capped at cfg.max_symbols. Over-budget or illiquid names self-skip later
+        in select_best_option, so a wide list is safe."""
         universe = []
         seen = set()
         sources = list(self.base_symbols)
         if self.cfg.include_screener:
             sources += _load_screener_symbols()
+        excl = getattr(self.cfg, "exclude_symbols", None) or set()
         for s in sources:
-            if s and s not in seen:
+            if s and s not in seen and s.upper() not in excl:
                 seen.add(s)
                 universe.append(s)
         if self.cfg.max_symbols and self.cfg.max_symbols > 0:
@@ -598,11 +612,14 @@ class IntradayScheduler:
         return sum(1 for p in positions if underlying_of(p.get("symbol")) == sym)
 
     def _resolve_skip_counterfactuals(self, now=None):
-        """Score any due SKIP episodes with their forward-underlying return.
+        """Score any due SKIP episodes with their forward counterfactual.
 
-        No-op unless the shadow recorder's episode store is active. Runs inside
-        the scan (market open only), so a skip logged late in a session resolves
-        on the next session once its ~390-min horizon has elapsed."""
+        Rows stamped with a capskip block (contract + entry ask) are repriced
+        in option space (skip_resolved_option); the rest fall back to the
+        forward-underlying return (skip_resolved). No-op unless the shadow
+        recorder's episode store is active. Runs inside the scan (market open
+        only), so a skip logged late in a session resolves on the next session
+        once its ~390-min horizon has elapsed."""
         store = getattr(self.trader, "_episode_store", None)
         if not store:
             return
@@ -610,7 +627,8 @@ class IntradayScheduler:
             from skip_counterfactual import resolve_due_skips
             n = resolve_due_skips(
                 store, self.trader.get_current_price,
-                horizon_min=self.cfg.skip_cf_horizon_min, now=now)
+                horizon_min=self.cfg.skip_cf_horizon_min, now=now,
+                option_price_fn=getattr(self.trader, "get_option_price", None))
             if n:
                 log(f"[SKIP-CF] resolved {n} counterfactual skips")
         except Exception as e:
@@ -847,6 +865,10 @@ class IntradayScheduler:
             # Single capture point for every non-placement -- EV-gate, portfolio,
             # risk engine, budget, duplicate, or broker rejection -- carrying the
             # underlying price so the resolver can score the forward return later.
+            # features_extra stamps the contract + entry ask so the resolver can
+            # reprice the *option* (skip_resolved_option) instead of falling back
+            # to the underlying-space % move, which is not comparable to traded
+            # option P&L (the backtest unit-mixing artifact).
             rec = getattr(self.trader, "shadow_recorder", None)
             if rec:
                 # Advisory evidence stamp for the SKIP counterfactual too, so the
@@ -874,6 +896,12 @@ class IntradayScheduler:
                         risk={"block_reason": getattr(self.trader,
                                                       "last_block_reason", None)},
                         evidence=evidence,
+                        features_extra={"capskip": {
+                            "entry_ask": opt.get("ask"),
+                            "direction": direction,
+                            "contract": opt.get("symbol"),
+                            "blocked": True,
+                        }},
                     )
                 except Exception as e:
                     log(f"[SKIP-CF] capture failed for {sym}: {e}")
@@ -1491,6 +1519,21 @@ def _selftest():
     s_cap.symbols = []
     s_cap._refresh_universe()
     check("universe respects max_symbols cap", s_cap.symbols == ["SPY", "QQQ"])
+
+    # universe: exclusion blocklist (default + override + filtering)
+    check("config exclude_symbols default blocklist",
+          Config(env={}).exclude_symbols == {"SOFI", "RIVN", "IONQ"})
+    check("config exclude_symbols empty disables",
+          Config(env={"SCHEDULER_EXCLUDE_SYMBOLS": ""}).exclude_symbols == set())
+    check("config exclude_symbols normalizes case/spacing",
+          Config(env={"SCHEDULER_EXCLUDE_SYMBOLS": " tsla , f "}).exclude_symbols
+          == {"TSLA", "F"})
+    s_excl = IntradayScheduler(Config(env={"SCHEDULER_INCLUDE_SCREENER": "0"}),
+                               trader=None, pdt=None)
+    s_excl.base_symbols = ["SPY", "SOFI", "QQQ", "RIVN", "IONQ"]
+    s_excl.symbols = []
+    s_excl._refresh_universe()
+    check("universe filters excluded symbols", s_excl.symbols == ["SPY", "QQQ"])
 
     # per-underlying cap: config default + count helper
     check("config max_per_underlying default 1", Config(env={}).max_per_underlying == 1)
