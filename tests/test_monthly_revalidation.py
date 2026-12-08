@@ -298,6 +298,100 @@ class TestFrozenParams:
         }
 
 
+class TestMainEndToEnd:
+    """main() with the frozen orchestrator stubbed out."""
+
+    def _setup(self, tmp_path, monkeypatch, run_impl):
+        base = tmp_path / "base_export"
+        base.mkdir()
+        (base / "candidates.jsonl").write_text("{}\n")
+        refresh = tmp_path / "refresh.json"
+        refresh.write_text("{}")
+        baseline = tmp_path / "baseline.json"
+        baseline.write_text(json.dumps(make_clean_summary()))
+        work = tmp_path / "work"
+
+        import oracle.ml.validation_bundle as vb
+        monkeypatch.setattr(vb, "run", run_impl)
+        return ["--base-export", str(base), "--refresh", str(refresh),
+                "--baseline", str(baseline), "--workdir", str(work),
+                "--stamp", "t1"], work
+
+    def _clean_run(self):
+        summary = make_clean_summary()
+
+        def run_impl(export, out, fee, slippage, horizon,
+                     allowed_provenance=None, timeout_seconds=None):
+            assert fee == 0.65 and slippage == 0.01 and horizon == 1800
+            assert allowed_provenance == "indicative_latest"
+            write_bundle_into(Path(out), summary)
+        return run_impl
+
+    def test_clean_run_exit0_and_export_removed(self, tmp_path, monkeypatch,
+                                                capsys):
+        argv, work = self._setup(tmp_path, monkeypatch, self._clean_run())
+        rc = mr.main(argv)
+        assert rc == 0
+        assert not (work / "export_t1").exists()
+        assert (work / "bundle_t1").is_dir()
+        report = json.loads((work / "drift_t1.json").read_text())
+        assert report["alarms"] == []
+        line = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+        assert line["alarms"] == []
+
+    def test_keep_export_flag(self, tmp_path, monkeypatch):
+        argv, work = self._setup(tmp_path, monkeypatch, self._clean_run())
+        rc = mr.main(argv + ["--keep-export"])
+        assert rc == 0
+        assert (work / "export_t1").is_dir()
+
+    def test_alarm_run_exit2(self, tmp_path, monkeypatch):
+        bad = make_clean_summary()
+        bad["manifest.json"]["tasks.gbm.status"] = "blocked"
+
+        def run_impl(export, out, *a, **k):
+            write_bundle_into(Path(out), bad)
+        argv, work = self._setup(tmp_path, monkeypatch, run_impl)
+        rc = mr.main(argv)
+        assert rc == 2
+        report = json.loads((work / "drift_t1.json").read_text())
+        assert "task_not_executed:gbm" in report["alarms"]
+
+    def test_orchestrator_failure_exit3_keeps_export(self, tmp_path,
+                                                     monkeypatch, capsys):
+        def run_impl(export, out, *a, **k):
+            raise RuntimeError("boom")
+        argv, work = self._setup(tmp_path, monkeypatch, run_impl)
+        rc = mr.main(argv)
+        assert rc == 3
+        assert (work / "export_t1").is_dir()  # kept for debugging
+
+    def test_missing_base_export_exit3(self, tmp_path, monkeypatch):
+        argv, _ = self._setup(tmp_path, monkeypatch, self._clean_run())
+        argv[1] = str(tmp_path / "nope")
+        assert mr.main(argv) == 3
+
+
+def write_bundle_into(bundle, summary):
+    """write_bundle, but into an existing path the orchestrator was given."""
+    bundle.mkdir(parents=True, exist_ok=True)
+
+    def nest(flat):
+        out = {}
+        for dotted, val in flat.items():
+            cur = out
+            parts = dotted.split(".")
+            for p in parts[:-1]:
+                cur = cur.setdefault(p, {})
+            cur[parts[-1]] = val
+        return out
+
+    for rel, flat in summary.items():
+        p = bundle / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(nest(flat)))
+
+
 class TestCommittedBaseline:
     def test_baseline_file_exists_and_is_clean(self):
         baseline = json.loads(BASELINE_PATH.read_text())

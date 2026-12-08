@@ -206,6 +206,10 @@ def main(argv=None):
     ap.add_argument("--stamp", default=None,
                     help="override date stamp (default: today, YYYYMMDD)")
     ap.add_argument("--timeout-seconds", type=int, default=1800)
+    ap.add_argument("--keep-export", action="store_true",
+                    help="keep the assembled export dir after the run "
+                         "(default: delete it — it is a ~1.7G disposable "
+                         "copy; kept automatically on orchestrator failure)")
     a = ap.parse_args(argv)
 
     stamp = a.stamp or date.today().strftime("%Y%m%d")
@@ -232,8 +236,12 @@ def main(argv=None):
             allowed_provenance=FROZEN_PARAMS["allowed_provenance"],
             timeout_seconds=a.timeout_seconds)
     except Exception as e:
+        # Export dir intentionally kept for debugging the failure.
         print(json.dumps({"error": f"orchestrator failed: {e}"}))
         return 3
+
+    if not a.keep_export:
+        shutil.rmtree(export_dir, ignore_errors=True)
 
     summary = extract_summary(bundle_dir)
     diff = compare_to_baseline(summary, baseline)
