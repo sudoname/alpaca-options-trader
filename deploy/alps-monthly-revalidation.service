@@ -1,0 +1,13 @@
+[Unit]
+Description=Oracle monthly validation-bundle re-run (drift detection only, no promotion)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/var/www/alps
+ExecStart=/var/www/alps/venv/bin/python monthly_revalidation.py --base-export revalidation/base_export --refresh deploy/revalidation_refresh.json --baseline deploy/revalidation_baseline_dec08.json --workdir revalidation
+# Exit 2 (alarms present) is a report-for-human-review condition, not a crash.
+SuccessExitStatus=2
+StandardOutput=journal
+StandardError=journal

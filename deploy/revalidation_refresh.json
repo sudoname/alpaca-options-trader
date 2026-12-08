@@ -1,0 +1,6 @@
+{
+  "research_ledger.db": "/var/www/alps/research_ledger.db",
+  "account_activities.csv": "/var/www/alps/evidence_capture/account_activities.csv",
+  "orders_all.csv": "/var/www/alps/evidence_capture/orders_all.csv",
+  "quote_ticks": "/var/www/alps/evidence_capture/quote_ticks"
+}

@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the Oracle monthly validation-bundle drift check on the 1st
+
+[Timer]
+OnCalendar=*-*-01 07:30
+Persistent=true
+Unit=alps-monthly-revalidation.service
+
+[Install]
+WantedBy=timers.target

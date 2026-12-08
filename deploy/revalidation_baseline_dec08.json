@@ -1,0 +1,37 @@
+{
+  "manifest.json": {
+    "input_unchanged": true,
+    "promotion": "blocked",
+    "tasks.broker_truth.status": "executed",
+    "tasks.gbm.status": "executed",
+    "tasks.execution.status": "executed",
+    "tasks.morning.status": "executed",
+    "tasks.counterfactual.status": "executed"
+  },
+  "broker_truth.json": {
+    "sum_after_order_fees": 0.0,
+    "unallocated_account_fees": 49.24,
+    "counts.fill_backed_fee_unknown": 31
+  },
+  "gbm/profitability_verdict.json": {
+    "status": "COMPLETE",
+    "promotion.verdict": "INSUFFICIENT_EVIDENCE",
+    "gbm.net_pnl_1x": 20.884937,
+    "gbm.net_pnl_1_5x": -327.672595,
+    "sessions": 10,
+    "eligible_opportunities": 690
+  },
+  "execution.json": {
+    "status": "MODELLED_QUOTE_SCENARIO",
+    "n_candidates": 21,
+    "n_paired_resolved": 19,
+    "market_pnl_on_paired": -1224.88,
+    "limit_pnl_on_paired": -1224.88
+  },
+  "counterfactual.json": {
+    "promotion": "blocked",
+    "opportunities": 16,
+    "resolved": 9,
+    "resolved_subset_net_usd": -476.70000000000044
+  }
+}

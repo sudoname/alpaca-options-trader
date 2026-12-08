@@ -242,6 +242,20 @@ class SmartOptionsTrader:
         self.use_option_liquidity_filter = _flag('USE_OPTION_LIQUIDITY_FILTER')
         self.require_option_liquidity_data = _flag('REQUIRE_OPTION_LIQUIDITY_DATA')
 
+        # 5) Pre-registered entry cost gate (COST_GATE_EXPERIMENT.md): blocks
+        #    an entry at the freshest quote when the quoted crossing cost is
+        #    too expensive (dollar or relative spread) or top-of-book is too
+        #    thin. OFF by default; thresholds registered from decision-time
+        #    eligibility only — no outcome data consulted.
+        from entry_cost_gate import CostGateConfig
+        self.entry_cost_gate = CostGateConfig(
+            enabled=_flag('ENTRY_COST_GATE'),
+            max_abs_spread=_f2('COST_GATE_MAX_ABS_SPREAD', 0.10),
+            max_rel_spread_pct=_f2('COST_GATE_MAX_REL_SPREAD_PCT', 3.0),
+            min_top_size=_i2('COST_GATE_MIN_TOP_SIZE', 1),
+            require_size_data=_flag('COST_GATE_REQUIRE_SIZE_DATA'),
+        )
+
         # Net<=gross invariant guard for the shadow recorder's close path (OFF
         # by default). Enforces the identity net = gross - costs: any recorded
         # row whose net exceeds gross by more than NET_GROSS_EPS points is a
@@ -2948,6 +2962,17 @@ class SmartOptionsTrader:
                   f"(ts={current_option_price.get('ts')}, "
                   f"max_age={self.quote_max_age_sec}s); skipping.")
             self.last_block_reason = "the entry quote was stale/unverifiable (skipped for safety)"
+            return None
+
+        # Pre-registered entry cost gate (COST_GATE_EXPERIMENT.md): evaluated
+        # on the same freshest quote that prices the entry. OFF by default;
+        # a block is recorded via the scheduler's blocked-decision path.
+        from entry_cost_gate import GATE_PREFIX, evaluate_entry_cost_gate
+        _gate_reason = evaluate_entry_cost_gate(current_option_price,
+                                                self.entry_cost_gate)
+        if _gate_reason is not None:
+            print(f"[COST GATE] {option_symbol} blocked: {_gate_reason}")
+            self.last_block_reason = f"{GATE_PREFIX}:{_gate_reason}"
             return None
 
         # Calculate total cost

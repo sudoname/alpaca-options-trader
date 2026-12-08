@@ -93,3 +93,62 @@ Env (all optional; defaults shown):
 
 Safety: flag OFF → `--scan`/`--settle` do nothing and write nothing; the
 module is never imported by `run_alpaca_intraday.py` or any live path.
+
+## 5. Amendment v2 (pre-registered 2026-12-08): experiment-owned builder
+
+**Status: registered BEFORE activation; sample clock restarts at activation.**
+
+### 5.1 Problem (throughput, not outcome)
+
+After ~4 weeks live-flagged, only 1 trade settled against a 40-trade floor.
+Root cause (diagnosed from the scan ledger, not from outcomes): after the
+richness gate passes, v1 delegates structure choice to
+`smart_trader.propose_spread`, which applies its OWN independent gate —
+`classify_volatility` needs IV/HV ≥ 1.20 ("overpriced") AND
+`select_spread_strategy(vol_state, trend)` must land on a credit cell. Most
+rich-IV scans therefore end in `builder_no_trade` or a debit structure. At
+this rate the n ≥ 40 floor lands ~3 years out. The owner selected option (a):
+an experiment-owned credit-structure builder.
+
+### 5.2 Change (flag `IVRV_OWN_BUILDER`, default OFF)
+
+When ON and the symbol is IV-RICH, the experiment builds its own structure
+instead of calling `propose_spread`:
+
+- **Structure: ALWAYS an iron condor** on the nearest expiration — the same
+  expiration whose ATM snapshot supplies the gate IV, so gate and structure
+  agree. The condor is the canonical delta-neutral expression of "IV rich vs
+  RV": it removes the trend dependence that throttled v1 and tests the
+  registered hypothesis (short expensive vol) directly.
+- **Strike geometry copied verbatim from the v1 builder's condor targets**
+  (no new tuning): short put nearest to spot × (1 − `IVRV_SHORT_OTM_PCT`/100),
+  short call nearest to spot × (1 + `IVRV_SHORT_OTM_PCT`/100) — default 3,
+  matching `propose_spread`'s 0.97/1.03 — wings `IVRV_WING_WIDTH` (default
+  5.0, matching `SPREAD_WING_WIDTH`) beyond the shorts, all snapped to
+  available strikes.
+- **Validation unchanged**: the structure is built by
+  `spread_builder.build_iron_condor`, so every hard rejection still applies —
+  undefined risk, missing quote, per-leg spread > `IVRV_MAX_LEG_SPREAD_PCT`
+  (15%), max loss > `IVRV_MAX_LOSS` ($500), non-positive credit.
+- **Everything downstream unchanged**: conservative crossed entry (SELL@BID /
+  BUY@ASK), intrinsic settlement at expiry, per-leg fees, one ledger row per
+  scanned symbol, max opens per run, duplicate-symbol rejection.
+
+### 5.3 Sample clock restart (provenance, decided now)
+
+- Every position/trade records `builder`: `"experiment_owned"` (v2) vs
+  `"smart_trader"` (v1; absent on old rows ⇒ treated as v1).
+- The evidence gate (unchanged: **n ≥ 40 settled costed trades, mean
+  after-fee P&L per $ max-loss > 0, t ≥ 2**) is computed ONLY over
+  `experiment_owned` trades once `IVRV_OWN_BUILDER` is on. v1 trades are
+  permanently excluded from the gate and reported separately
+  (`n_excluded_other_builder`).
+- No v1 outcome was consulted in designing v2: the single settled v1 trade's
+  P&L played no role; every v2 parameter is copied from pre-existing v1
+  builder defaults. This amendment changes WHEN a structure is built, never
+  how it is priced, filled, costed, or judged.
+- Failure rule carries over: if the gate fails after ~40–60 settled v2
+  trades, record the conclusion and stop — no threshold tuning on the sample.
+
+Env added: `IVRV_OWN_BUILDER=0`, `IVRV_SHORT_OTM_PCT=3`,
+`IVRV_WING_WIDTH=5.0`, `IVRV_MAX_LOSS=500`, `IVRV_MAX_LEG_SPREAD_PCT=15`.

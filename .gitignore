@@ -104,3 +104,15 @@ quote_ticks/
 iv_rv_scan_ledger.jsonl
 iv_rv_paper_positions.json
 iv_rv_paper_trades.json
+
+# ---------------------------------------------------------------------------
+# PR #3 raw evidence & local research state — private, never versioned
+# (headline aggregates live in committed docs + deploy/revalidation_baseline_*)
+# ---------------------------------------------------------------------------
+artifacts/
+server_data/
+revalidation/
+orderbook_shadow.jsonl
+trading_history_server_*.json
+DEPLOYMENT_STATUS.md
+breadth_entries.json

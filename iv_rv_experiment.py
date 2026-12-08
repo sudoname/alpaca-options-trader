@@ -10,9 +10,13 @@ Hypothesis under test (evidence gate in IVRV_EXPERIMENT.md):
 What this module does:
     * Computes trailing annualized realized vol (RV) from 'all'-adjusted daily
       closes and reads ATM implied vol (IV) from the option snapshot.
-    * Gates on IV/RV >= min ratio ("rich"); only then asks the EXISTING
-      ``smart_trader.propose_spread`` for a structure, and accepts it only if
-      it is a CREDIT strategy (bull put / bear call / iron condor).
+    * Gates on IV/RV >= min ratio ("rich"); only then builds a structure.
+      v1 (default): asks the EXISTING ``smart_trader.propose_spread`` and
+      accepts it only if it is a CREDIT strategy. v2 (``IVRV_OWN_BUILDER``,
+      amendment in IVRV_EXPERIMENT.md §5): builds an iron condor on the
+      nearest expiration directly, bypassing propose_spread's independent
+      vol/trend gate; trades carry a ``builder`` provenance tag and the
+      evidence gate is then computed only over experiment-owned trades.
     * Opens the position in a dedicated :class:`SpreadPaperTrader` store
       (separate files from the legacy spread paper flow) using CONSERVATIVE
       crossed entry quotes: SELL legs fill at BID, BUY legs fill at ASK — the
@@ -43,7 +47,15 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Callable, Dict, List, Mapping, Optional, Sequence
 
 from config_loader import ConfigLoader
-from spread_builder import CREDIT_STRATEGIES, NO_TRADE
+from spread_builder import (
+    CREDIT_STRATEGIES,
+    NO_TRADE,
+    SpreadConfig,
+    SpreadLeg,
+    SpreadProposal,
+    build_iron_condor,
+    no_trade_proposal,
+)
 from spread_paper_trader import (
     SpreadPaperConfig,
     SpreadPaperTrader,
@@ -52,6 +64,11 @@ from spread_paper_trader import (
 
 LOG_TAG = "[IVRV_PAPER]"
 EXIT_EXPIRED_INTRINSIC = "expired_intrinsic"
+
+# Provenance tags (amendment v2, IVRV_EXPERIMENT.md §5.3). Old rows without a
+# ``builder`` field are v1 by definition (they came from propose_spread).
+BUILDER_EXPERIMENT = "experiment_owned"
+BUILDER_SMART_TRADER = "smart_trader"
 
 DEFAULT_UNIVERSE = "SPY,QQQ,AAPL,MSFT,NVDA,AMZN,META,GOOGL,TSLA,AMD"
 
@@ -78,6 +95,15 @@ class IVRVConfig:
     positions_file: str = "iv_rv_paper_positions.json"  # IVRV_POSITIONS_FILE
     trades_file: str = "iv_rv_paper_trades.json"        # IVRV_TRADES_FILE
     fee_per_contract_side: Optional[float] = None  # all-in fee per leg, per side
+    # Amendment v2 (IVRV_EXPERIMENT.md §5): experiment-owned condor builder.
+    # Geometry/validation values are COPIED from pre-existing v1 builder
+    # defaults (propose_spread 0.97/1.03 shorts, SPREAD_WING_WIDTH 5.0,
+    # SpreadConfig max_loss_limit 500 / max_leg_spread_pct 15) — no tuning.
+    own_builder: bool = False             # IVRV_OWN_BUILDER
+    short_otm_pct: float = 3.0            # IVRV_SHORT_OTM_PCT
+    wing_width: float = 5.0               # IVRV_WING_WIDTH
+    max_loss_limit: float = 500.0         # IVRV_MAX_LOSS
+    max_leg_spread_pct: float = 15.0      # IVRV_MAX_LEG_SPREAD_PCT
 
     @staticmethod
     def from_env(path: str = ".env",
@@ -102,6 +128,11 @@ class IVRVConfig:
             fee_per_contract_side=(cfg.get_float("IVRV_FEE_PER_CONTRACT_SIDE", 0.0)
                 if cfg.get_str("IVRV_FEE_PER_CONTRACT_SIDE", "").strip()
                 else None),
+            own_builder=cfg.get_bool("IVRV_OWN_BUILDER", False),
+            short_otm_pct=cfg.get_float("IVRV_SHORT_OTM_PCT", 3.0),
+            wing_width=cfg.get_float("IVRV_WING_WIDTH", 5.0),
+            max_loss_limit=cfg.get_float("IVRV_MAX_LOSS", 500.0),
+            max_leg_spread_pct=cfg.get_float("IVRV_MAX_LEG_SPREAD_PCT", 15.0),
         )
 
 
@@ -220,6 +251,149 @@ def earliest_expiration(legs: Sequence[Mapping]) -> Optional[date]:
         except ValueError:
             return None
     return min(dates) if dates else None
+
+
+# --------------------------------------------------------------------------- #
+# Experiment-owned condor builder (amendment v2, IVRV_EXPERIMENT.md §5)
+# --------------------------------------------------------------------------- #
+def _builder_spread_config(cfg: IVRVConfig) -> SpreadConfig:
+    """Validation knobs for ``build_iron_condor`` — v1 defaults, no tuning.
+
+    Liquidity floors stay at the SpreadConfig defaults (0 = fail-open), and
+    the volatility/trend fields are irrelevant here: the v2 builder never
+    calls ``select_spread_strategy`` — that independent gate is exactly the
+    throughput problem §5.1 diagnosed.
+    """
+    return SpreadConfig(
+        enabled=True,
+        max_loss_limit=cfg.max_loss_limit,
+        max_leg_spread_pct=cfg.max_leg_spread_pct,
+        wing_width=cfg.wing_width,
+    )
+
+
+def select_condor_strikes(put_strikes: Sequence[float],
+                          call_strikes: Sequence[float],
+                          price: float,
+                          short_otm_pct: float,
+                          wing_width: float) -> Optional[tuple]:
+    """Snap condor strikes to the chain. Pure; None when geometry impossible.
+
+    Targets copied verbatim from the v1 builder (``propose_spread``):
+    short put nearest spot*(1 - pct/100), short call nearest spot*(1 + pct/100),
+    wings ``wing_width`` beyond the shorts. Returns
+    ``(long_put, short_put, short_call, long_call)`` strikes satisfying the
+    defined-risk ordering ``lp < sp <= sc < lc`` that ``build_iron_condor``
+    requires, else None.
+    """
+    puts = sorted({float(s) for s in put_strikes})
+    calls = sorted({float(s) for s in call_strikes})
+    if not puts or not calls or price <= 0:
+        return None
+
+    def near(strikes, target):
+        return min(strikes, key=lambda s: abs(s - target))
+
+    sp = near(puts, price * (1 - short_otm_pct / 100.0))
+    lp = near(puts, sp - wing_width)
+    sc = near(calls, price * (1 + short_otm_pct / 100.0))
+    lc = near(calls, sc + wing_width)
+    if not (lp < sp <= sc < lc):
+        return None
+    return lp, sp, sc, lc
+
+
+def _nearest_chain(trader, symbol: str) -> tuple:
+    """(expiration, calls_by_strike, puts_by_strike) on the NEAREST expiry.
+
+    Same expiration-selection rule as ``_atm_iv_with_source`` so the gate IV
+    and the structure live on the same expiration (§5.2). Fail-open.
+    """
+    try:
+        contracts = trader.get_option_contracts(symbol) or []
+        expirations = sorted({c.get("expiration_date") for c in contracts
+                              if c.get("expiration_date")})
+        if not expirations:
+            return None, {}, {}
+        exp = expirations[0]
+        calls: Dict[float, dict] = {}
+        puts: Dict[float, dict] = {}
+        for c in contracts:
+            if c.get("expiration_date") != exp:
+                continue
+            try:
+                strike = float(c.get("strike_price"))
+            except (TypeError, ValueError):
+                continue
+            if c.get("type") == "call":
+                calls[strike] = c
+            elif c.get("type") == "put":
+                puts[strike] = c
+        return exp, calls, puts
+    except Exception as exc:
+        print(f"{LOG_TAG} chain fetch failed {symbol}: {exc}")
+        return None, {}, {}
+
+
+def _leg_from_contract(trader, contract: Mapping) -> SpreadLeg:
+    """SpreadLeg with live quote; mirrors smart_trader._spread_leg_from_contract.
+
+    ``build_iron_condor`` assigns action/option_type itself, so only the
+    market data is populated here. Missing/non-positive quotes become None
+    and are rejected downstream by ``validate_legs`` (missing_quote).
+    """
+    sym = contract.get("symbol", "")
+    try:
+        quote = trader.get_option_price(sym) or {}
+    except Exception:
+        quote = {}
+    bid, ask = quote.get("bid"), quote.get("ask")
+
+    def _f(v):
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return None
+
+    return SpreadLeg(
+        action="", option_type="",
+        strike=_f(contract.get("strike_price")) or 0.0,
+        bid=float(bid) if isinstance(bid, (int, float)) and bid > 0 else None,
+        ask=float(ask) if isinstance(ask, (int, float)) and ask > 0 else None,
+        symbol=sym,
+        expiration=contract.get("expiration_date", ""),
+        open_interest=_f(contract.get("open_interest")),
+        volume=_f(contract.get("volume")),
+    )
+
+
+def propose_experiment_condor(trader, symbol: str, price: float,
+                              cfg: IVRVConfig) -> SpreadProposal:
+    """ALWAYS an iron condor on the nearest expiration (amendment v2).
+
+    Replaces the v1 delegation to ``propose_spread`` (whose independent
+    vol/trend gate throttled throughput) with the canonical delta-neutral
+    expression of the registered hypothesis. All pricing, validation
+    (``build_iron_condor`` → ``validate_legs``), fills, fees, settlement and
+    the evidence gate are UNCHANGED from v1.
+    """
+    exp, calls, puts = _nearest_chain(trader, symbol)
+    if not exp or not calls or not puts:
+        return no_trade_proposal("no_chain", symbol=symbol)
+    strikes = select_condor_strikes(
+        list(puts), list(calls), price,
+        cfg.short_otm_pct, cfg.wing_width)
+    if strikes is None:
+        return no_trade_proposal("no_valid_strikes", symbol=symbol)
+    lp, sp, sc, lc = strikes
+    return build_iron_condor(
+        long_put=_leg_from_contract(trader, puts[lp]),
+        short_put=_leg_from_contract(trader, puts[sp]),
+        short_call=_leg_from_contract(trader, calls[sc]),
+        long_call=_leg_from_contract(trader, calls[lc]),
+        config=_builder_spread_config(cfg),
+        symbol=symbol,
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -366,7 +540,9 @@ def scan_once(cfg: Optional[IVRVConfig] = None,
                "proposal": None, "entry_quotes": None,
                "verdict": UNKNOWN, "action": "skipped", "reason": None,
                "position_id": None, "strategy": None, "oracle_score": None,
-               "net_credit": None, "max_loss": None, "entry_mark": None}
+               "net_credit": None, "max_loss": None, "entry_mark": None,
+               "builder": (BUILDER_EXPERIMENT if cfg.own_builder
+                           else BUILDER_SMART_TRADER)}
         try:
             trader = trader_factory(symbol)
 
@@ -402,7 +578,13 @@ def scan_once(cfg: Optional[IVRVConfig] = None,
                 row["reason"] = "max_opens_reached"
                 continue
 
-            proposal = trader.propose_spread(symbol)
+            if cfg.own_builder:
+                # Amendment v2: experiment-owned condor, no propose_spread
+                # delegation (and none of its independent vol/trend gating).
+                proposal = propose_experiment_condor(
+                    trader, symbol, float(price), cfg)
+            else:
+                proposal = trader.propose_spread(symbol)
             strategy = getattr(proposal, "strategy_name", NO_TRADE)
             row["strategy"] = strategy
             row["proposal"] = {
@@ -442,6 +624,9 @@ def scan_once(cfg: Optional[IVRVConfig] = None,
             position["atm_iv"] = iv
             position["realized_vol"] = rv
             position["iv_rv_ratio"] = row["ratio"]
+            # Provenance (§5.3): close_position copies the whole dict into
+            # the trade record, so this tag flows through to settled trades.
+            position["builder"] = row["builder"]
             _persist_position(position, pt)
 
             opened += 1
@@ -529,23 +714,40 @@ def settle_expired(cfg: Optional[IVRVConfig] = None,
 # --------------------------------------------------------------------------- #
 # Evaluation (evidence gate math)
 # --------------------------------------------------------------------------- #
+def _builder_tag(trade: Mapping) -> str:
+    """Provenance of a trade row; rows predating v2 are v1 by definition."""
+    return trade.get("builder") or BUILDER_SMART_TRADER
+
+
 def summarize_results(cfg: Optional[IVRVConfig] = None,
-                      paper_trader: Optional[SpreadPaperTrader] = None) -> dict:
+                      paper_trader: Optional[SpreadPaperTrader] = None,
+                      builder: Optional[str] = None) -> dict:
     """Mean after-fee paper P&L per $ max-loss, with se and t-stat.
 
     This is the number the evidence gate in IVRV_EXPERIMENT.md is written
     against: n >= 40 settled trades AND mean > 0 with t >= 2.
     A trade without an explicit per-leg fee allowance is uncosted and cannot
     pass the gate. Intrinsic settlement/assignment risk is still unmodeled.
+
+    ``builder`` scopes the gate sample (§5.3 sample-clock restart): None
+    defaults to BUILDER_EXPERIMENT when ``cfg.own_builder`` is on (v1 trades
+    are then permanently excluded and counted in
+    ``n_excluded_other_builder``), otherwise no filter (pre-v2 behavior).
     """
     cfg = cfg or IVRVConfig.from_env()
     pt = paper_trader or build_paper_trader(cfg)
+    if builder is None and cfg.own_builder:
+        builder = BUILDER_EXPERIMENT
     rets = []
     raw_rets = []
     uncosted = 0
+    excluded = 0
     fee = cfg.fee_per_contract_side
     fee_valid = isinstance(fee, (int, float)) and math.isfinite(fee) and fee > 0
     for t in pt.load_trades():
+        if builder is not None and _builder_tag(t) != builder:
+            excluded += 1
+            continue
         pnl = t.get("pnl")
         max_loss = t.get("max_loss")
         if isinstance(pnl, (int, float)) and isinstance(max_loss, (int, float)) \
@@ -558,6 +760,7 @@ def summarize_results(cfg: Optional[IVRVConfig] = None,
                 uncosted += 1
     out = {"n_settled": len(raw_rets), "n_costed": len(rets),
            "n_uncosted": uncosted, "n_open": len(pt.get_open_positions()),
+           "builder_scope": builder, "n_excluded_other_builder": excluded,
            "fee_per_contract_side": fee if fee_valid else None,
            "mean_ret_per_maxloss": None, "se": None, "t_stat": None,
            "win_rate": None, "gate_passed": False,
@@ -608,10 +811,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
               f"settled={summary['settled']} pending={summary['pending']}")
     if args.status or not (args.scan or args.settle):
         s = summarize_results(cfg)
+        scope = s["builder_scope"] or "all"
         print(f"{LOG_TAG} status: open={s['n_open']} settled={s['n_settled']} "
               f"mean_ret/maxloss={s['mean_ret_per_maxloss']} "
               f"se={s['se']} t={s['t_stat']} win_rate={s['win_rate']} "
-              f"gate_passed={s['gate_passed']} "
+              f"gate_passed={s['gate_passed']} builder_scope={scope} "
+              f"excluded_other_builder={s['n_excluded_other_builder']} "
               f"(gate: n>=40, mean>0, t>=2 — see IVRV_EXPERIMENT.md)")
     return rc
 

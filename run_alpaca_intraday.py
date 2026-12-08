@@ -144,6 +144,19 @@ class Config:
         # enforces). Default 1 preserves the old one-per-underlying behavior
         # when the env is unset (keeps --selftest deterministic).
         self.max_per_underlying = int(get("MAX_POSITIONS_PER_UNDERLYING", "1"))
+        # Pre-registered selection-breadth constraint
+        # (SELECTION_BREADTH_EXPERIMENT.md): rolling per-symbol entry cap +
+        # side-balance cap over the recorded entry stream. OFF by default;
+        # thresholds were registered from the decision-time candidate stream
+        # only — no outcome data consulted.
+        from selection_breadth import BreadthConfig
+        self.selection_breadth = BreadthConfig(
+            enabled=_truthy(get("SELECTION_BREADTH", "0")),
+            window_days=int(get("BREADTH_WINDOW_DAYS", "7")),
+            max_per_symbol=int(get("BREADTH_MAX_PER_SYMBOL", "2")),
+            max_side_fraction=float(get("BREADTH_MAX_SIDE_FRACTION", "0.75")),
+            side_min_sample=int(get("BREADTH_SIDE_MIN_SAMPLE", "10")),
+        )
         # SKIP-counterfactual horizon: how many wall-clock minutes after a
         # declined setup is logged before its forward-underlying-return outcome
         # is resolved. ~390 = one trading day, so skips resolve next session.
@@ -503,6 +516,70 @@ class IntradayScheduler:
                 self._refresh_universe()
             log(f"[SESSION] new session {sk}: counters reset")
 
+    # -- selection breadth (pre-registered; SELECTION_BREADTH_EXPERIMENT.md) -- #
+    BREADTH_STATE_PATH = "breadth_entries.json"
+
+    def _breadth_enabled(self):
+        bc = getattr(self.cfg, "selection_breadth", None)
+        return bool(bc and bc.enabled)
+
+    def _breadth_state(self):
+        """Load {entries, blocks} state; missing/corrupt file -> empty state."""
+        try:
+            with open(self.BREADTH_STATE_PATH, "r") as f:
+                state = json.load(f)
+            if isinstance(state, dict):
+                state.setdefault("entries", [])
+                state.setdefault("blocks", [])
+                return state
+        except Exception:
+            pass
+        return {"entries": [], "blocks": []}
+
+    def _breadth_save(self, state):
+        from selection_breadth import entries_in_window
+        keep_days = 4 * max(1, self.cfg.selection_breadth.window_days)
+        today = date.today()
+        pruned = {
+            "entries": entries_in_window(state.get("entries"), today, keep_days),
+            "blocks": entries_in_window(state.get("blocks"), today, keep_days),
+        }
+        tmp = self.BREADTH_STATE_PATH + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(pruned, f, indent=1)
+        os.replace(tmp, self.BREADTH_STATE_PATH)
+
+    def _breadth_check(self, sym, direction):
+        """None to allow, reason token to block. Flag OFF -> always None.
+        Fail-open: a state read/parse error never blocks an entry."""
+        if not self._breadth_enabled():
+            return None
+        try:
+            from selection_breadth import evaluate_selection_breadth
+            return evaluate_selection_breadth(
+                sym, direction, date.today(),
+                self._breadth_state().get("entries"),
+                self.cfg.selection_breadth)
+        except Exception as e:
+            log(f"[BREADTH] check failed (fail-open): {e}")
+            return None
+
+    def _breadth_record(self, kind, sym, direction, reason=None):
+        """Append an entry/block row to the breadth state file (flag ON only),
+        so §4 concentration and block-rate metrics come from recorded data."""
+        if not self._breadth_enabled():
+            return
+        try:
+            state = self._breadth_state()
+            row = {"day": date.today().isoformat(),
+                   "symbol": sym, "side": direction}
+            if reason:
+                row["reason"] = reason
+            state["entries" if kind == "entry" else "blocks"].append(row)
+            self._breadth_save(state)
+        except Exception as e:
+            log(f"[BREADTH] record failed (ignored): {e}")
+
     # -- exits --------------------------------------------------------------- #
     def force_close_scheduler_positions(self, reason="EOD_CLOSE", only=None):
         """Force-close (market sell) only positions this scheduler opened.
@@ -846,6 +923,7 @@ class IntradayScheduler:
         if not self.cfg.armed:
             log(f"[DRY-RUN] WOULD ENTER {desc}")
             self.entered_today.add(sym)
+            self._breadth_record("entry", sym, direction)
             return
 
         log(f"[ARMED] entering {desc}")
@@ -855,6 +933,7 @@ class IntradayScheduler:
         if order:
             self.trades_today += 1
             self.entered_today.add(sym)
+            self._breadth_record("entry", sym, direction)
             _stamp_scheduler_trade(opt.get("symbol"))
             log(f"[ARMED] order placed for {opt.get('symbol')} "
                 f"(trades_today={self.trades_today})")
@@ -1193,6 +1272,15 @@ class IntradayScheduler:
             if self.cfg.armed and self.trades_today >= self.cfg.max_new_trades_per_day:
                 log(f"[CAP] reached max_new_trades_per_day={self.cfg.max_new_trades_per_day}")
                 break
+            # Pre-registered selection-breadth gate (SELECTION_BREADTH_EXPERIMENT.md):
+            # OFF by default. A block skips this candidate only; lower-ranked
+            # names/sides can still fill the daily cap.
+            _b_reason = self._breadth_check(cand["sym"], cand["direction"])
+            if _b_reason is not None:
+                log(f"[BREADTH] {cand['sym']} blocked: {_b_reason}")
+                self._breadth_record("block", cand["sym"], cand["direction"],
+                                     reason=_b_reason)
+                continue
             try:
                 self._enter_candidate(cand)
             except Exception as e:
