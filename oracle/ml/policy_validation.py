@@ -3,6 +3,13 @@ import math
 import random
 from collections import defaultdict
 
+def _quantile(sorted_vals, q):
+    """Linear-interpolated empirical quantile of a pre-sorted list."""
+    pos = q * (len(sorted_vals) - 1)
+    lo = math.floor(pos)
+    hi = min(lo + 1, len(sorted_vals) - 1)
+    return sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * (pos - lo)
+
 def compare(rows, sessions, *, draws=2000, seed=42):
     """Rows: decision_id, session, baseline, challenger, baseline_stress,
     challenger_stress (net USD or None). Sessions map date to verified bool.
@@ -38,8 +45,8 @@ def compare(rows, sessions, *, draws=2000, seed=42):
     rng=random.Random(seed)
     boot=sorted(sum(rng.choices(deltas,k=len(days)))/len(days) for _ in range(draws))
     result.update(dict(zip(keys,totals)), paired_mean=sum(deltas)/len(days),
-                  paired_lower_95=boot[int(.025*(draws-1))],
-                  paired_upper_95=boot[int(.975*(draws-1))],
+                  paired_lower_95=_quantile(boot, .025),
+                  paired_upper_95=_quantile(boot, .975),
                   positive_stressed=totals[3]>0,
                   evidence="matched research outcomes; not promotion evidence")
     return result
