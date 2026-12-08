@@ -9,3 +9,7 @@ Research only. No DT changes, no trading activation. Preserve frozen morning exp
 - Update Oracle dashboard with evidence quality and privacy safeguards; update README. Run full pytest and CI; verify server capture in observation mode. Do not claim profitability from simulated fills or deploy new order-producing rules without approval.
 
 Current evaluator is an initial standalone fixed-horizon research component, not yet integrated with scheduler or ledger. Server exports and forward evidence are required for results.
+
+**Status (2026-12-08):** executed end-to-end on immutable server exports.
+Aggregate outcomes in [pr3_validation_results.md](pr3_validation_results.md);
+verdict INSUFFICIENT_EVIDENCE, promotion blocked, abstain policy upheld.
