@@ -36,6 +36,24 @@ def test_limit_quote_touch_and_identical_exit_rules():
     assert result["limit"]["after_cost_pnl"] > result["market"]["after_cost_pnl"]
 
 
+def test_limit_fill_books_at_executable_price_not_at_cap():
+    # Large gross EV pushes the cap far above the ask; a marketable buy
+    # limit fills at the ask (plus modeled slippage) or better, never at
+    # an inflated cap price.
+    result = compare_candidate(candidate(gross_expected_value=300.0),
+                               [tick(0, 1, 1.10),
+                                tick(1, 1, 1.10),
+                                tick(2, .99, 1.05),
+                                tick(3, 1.5, 1.6)])
+    limit_entry = result["limit"]["entry"]
+    assert limit_entry["status"] == "quote_touch_scenario"
+    assert result["limit"]["cap"] > 1.2  # cap is well above any observed ask
+    # Fill must reflect the touched quote's executable price, not the cap.
+    assert limit_entry["price"] < result["limit"]["cap"]
+    assert limit_entry["price"] <= result["market"]["entry"]["price"]
+    assert limit_entry["cash"] == -(limit_entry["price"] * 100 + limit_entry["fees"])
+
+
 def test_unfilled_limit_is_a_missed_trade_not_a_winner():
     result = compare_candidate(candidate(gross_expected_value=0),
                                [tick(0, 1, 1.1), tick(1, 1, 1.1),

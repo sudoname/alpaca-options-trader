@@ -99,12 +99,21 @@ def compare_candidate(candidate: dict, ticks: list[QuoteTick], *,
                       and float(t.ask_size) * model.max_participation >= qty), None)
         if touch:
             ts, t = touch
-            fee = (model.cost.occ_fee_per_contract + model.cost.commission_per_contract) * qty
-            entry = {"status": "quote_touch_scenario", "ts": t.ts,
-                     "price": cap.limit_price, "filled_qty": qty,
-                     "fees": fee, "cash": -(cap.limit_price * CONTRACT_MULTIPLIER * qty + fee)}
-            limit_result["entry"] = entry
-            limit_result.update(exit_result(ts, cap.limit_price, entry["cash"]))
+            sim = simulate_fill("buy", t.quote(), qty, model)
+            if sim["status"] != "filled":
+                limit_result["entry"] = {"status": "unresolved_quote_coverage",
+                                         "reason": sim.get("reason")}
+            else:
+                # A buy limit fills at its price or BETTER: book the modeled
+                # executable price at the touched quote (same convention as
+                # the market arm), never above the cap.
+                price = min(float(sim["price"]), cap.limit_price)
+                fee = sim["fees"]
+                entry = {"status": "quote_touch_scenario", "ts": t.ts,
+                         "price": price, "filled_qty": qty,
+                         "fees": fee, "cash": -(price * CONTRACT_MULTIPLIER * qty + fee)}
+                limit_result["entry"] = entry
+                limit_result.update(exit_result(ts, price, entry["cash"]))
         else:
             obs = [ts for ts, t in series if arrival <= ts <= expiry
                    and _valid(t, model)]
