@@ -32,7 +32,7 @@ Every stage therefore fails closed on any integrity violation.
 
 ## 2. Pipeline and integrity controls
 
-Four stages, each re-verifying every pinned hash before and after it runs
+Five stages, each re-verifying every pinned hash before and after it runs
 (`oracle/ml/edge_protocol.py::verify_protocol`):
 
 1. **Export** (`oracle/ml/edge_dataset.py`) — point-in-time export of the 201
@@ -64,6 +64,9 @@ Four stages, each re-verifying every pinned hash before and after it runs
    completed). All identities hold in the real run; the only nonzero
    abstention category is `below_threshold`.
 4. **Statistics** (`edge_statistics.py`) — see §5.
+5. **Promotion-gate evaluation** (`edge_promotion.py`) — see §6. Evaluation
+   only; it has no code path that promotes, and refuses any protocol whose
+   gate block has `enabled: true`.
 
 ### Leakage control (purging/embargo)
 
@@ -184,11 +187,23 @@ statistically supported profitability at any friction.
 ## 6. Promotion gate evaluation
 
 Gates are preregistered in the protocol with `enabled: false` (no
-auto-promotion). Evaluated manually against the frozen results:
+auto-promotion). They are evaluated mechanically by
+`oracle/ml/edge_promotion.py` (stage 6 in §9), which re-verifies every
+integrity pin before and after it runs, refuses any protocol with
+`enabled: true`, and can only emit `insufficient_evidence`,
+`do_not_promote`, or `eligible_pending_human_review` — there is no code
+path that promotes anything. Real-run verdicts
+(`artifacts/edge/promotion_spy_60m/promotion_report.json`): **all five
+challengers `insufficient_evidence`** (0 forward paper sessions on
+record); gates passed — neural_network 1/7 (only
+`oos_expectancy_positive`), every other arm 0/7; `promotion_performed:
+false`, `auto_promotion: "disabled_by_protocol"`.
+
+Gate-by-gate summary against the frozen results:
 
 | Gate | Requirement | Best challenger showing | Pass? |
 |---|---|---|---|
-| oos_expectancy_positive | > 0 at baseline friction | neural_network +$0.19 @1.0x | marginal, see below |
+| oos_expectancy_positive | > 0 at baseline friction | neural_network +$0.19 @1.0x | YES (nn only; marginal) |
 | absolute_ci_lower_positive | corrected lower bound > 0 | none (max lower bound $0.00) | **NO** |
 | paired_ci_vs_control_lower_positive | corrected lower bound > 0 | none | **NO** |
 | profit_factor_min 1.2 | PF > 1.2 | 1.098 (bs/ensemble @2.0x) | **NO** |
@@ -268,10 +283,19 @@ python -m oracle.ml.edge_statistics \
   --protocol artifacts/edge/protocol_spy_60m.json \
   --out-dir artifacts/edge/statistics_spy_60m
 
-# Tests (777 passed total)
+# 6. Promotion-gate evaluation (writes artifacts/edge/promotion_spy_60m/;
+#    evaluation only — no code path can promote anything)
+python -m oracle.ml.edge_promotion \
+  --statistics artifacts/edge/statistics_spy_60m/statistics.json \
+  --tournament artifacts/edge/tournament_spy_60m/tournament_results.json \
+  --protocol artifacts/edge/protocol_spy_60m.json \
+  --out-dir artifacts/edge/promotion_spy_60m
+
+# Tests (801 passed total)
 python -m pytest tests/test_edge_dataset.py tests/test_edge_pricing.py \
   tests/test_edge_protocol.py tests/test_edge_statistics.py \
-  tests/test_edge_tournament.py tests/test_oracle4_*.py -p no:asyncio -q   # 387 passed
+  tests/test_edge_tournament.py tests/test_edge_promotion.py \
+  tests/test_oracle4_*.py -p no:asyncio -q                                 # 411 passed
 python -m pytest tests/test_oracle401_*.py -p no:asyncio -q                # 232 passed
 python -m pytest tests/test_oracle402_*.py tests/test_oracle_lab_study.py \
   -p no:asyncio -q                                                         # 158 passed
@@ -292,7 +316,23 @@ Pinned artifact hashes (sha256):
 Research artifacts live under `artifacts/` and are intentionally not
 committed; the hashes above pin the exact frozen runs this report describes.
 
-## 10. Conclusion and next steps
+## 10. Deployment and rollback
+
+This branch is **research/shadow-mode only**. It adds the six `edge_*`
+research modules, their tests and this report; it does not modify the live
+trading loop, order placement, risk gates, the model registry contents, or
+any configuration the production services read. Deploying it does not
+authorize any challenger to trade live.
+
+- Production SHA before this work (rollback target): **`ace2d66`**.
+- Rollback procedure: `git checkout ace2d66` (or `git revert` the merge
+  commit) in the production checkout. No schema migrations, no state to
+  unwind — research artifacts under `artifacts/` are untracked and inert.
+- The position-managing services (`run_alpaca_intraday.py`,
+  `oracle_dashboard.py`) must not be blindly restarted on deploy; this
+  branch changes nothing they import at runtime.
+
+## 11. Conclusion and next steps
 
 The tournament infrastructure is validated and the preregistered study
 returned an **honest negative**: no challenger demonstrates positive
