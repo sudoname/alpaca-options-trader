@@ -28,7 +28,15 @@ eligible same-side candidates):
      scenario of the underlying priced with a *risk-neutral* formula; the
      model-implied ITM probability is never reported as empirical PoP.
      The CRR American premium over BSM at entry is recorded per candidate
-     as the approximation error (``american_gap_pct``).
+     as the approximation error (``american_gap_pct``).  Edge-tournament
+     addition: ``reprice_candidate(..., mark_model="crr")`` reprices the
+     SAME paths with an American CRR lattice (``config.crr_steps``)
+     instead of BSM — identical gates, entry IV from the mid, T_k
+     schedule and expiry settle, so BS-vs-CRR deltas isolate the
+     exercise-style/lattice difference only.  Known approximations of
+     the CRR marks: sticky-strike constant IV from the ENTRY mid (no
+     smile/term dynamics), continuous dividend yield q rather than SPY's
+     discrete dividends, and lattice discretization error O(1/steps).
   3. **Exit policy** — the production ``exit_manager`` semantics are
      simulated on the path marks: stop loss takes precedence over take
      profit, then time exit at the simulation horizon.  Stop/target/qty
@@ -618,6 +626,44 @@ def _bs_price_vec(S: np.ndarray, K: float, T: float, r: float, q: float,
                    - disc_k * _norm_cdf(sign * d2))
 
 
+def _crr_price_vec(S: np.ndarray, K: float, T: float, r: float, q: float,
+                   sigma: float, opt_type: str, steps: int = 200
+                   ) -> np.ndarray:
+    """American CRR over a vector of spots at one (K, T, sigma).
+
+    Mirrors the scalar ``pricing_diagnostics.crr_american_price`` exactly:
+    same u/d/discount/probability construction (with the same probability
+    clamp and step clamp) and the same plain-intrinsic limit for T<=0 or
+    sigma<=0, which also matches ``_bs_price_vec``'s expiry settle so the
+    BS and CRR mark matrices agree bit-for-bit on the expiry column.  One
+    recombining lattice of node multipliers is shared by every spot, so
+    the whole scenario column is priced in a single backward induction.
+    """
+    S = np.asarray(S, dtype=np.float64)
+    sign = 1.0 if opt_type == "call" else -1.0
+    if T <= 0 or sigma <= 0:
+        return np.maximum(sign * (S - K), 0.0)
+    steps = max(1, min(int(steps), 2000))
+    dt = T / steps
+    u = math.exp(sigma * math.sqrt(dt))
+    d = 1.0 / u
+    disc = math.exp(-r * dt)
+    p = (math.exp((r - q) * dt) - d) / (u - d)
+    p = min(max(p, 0.0), 1.0)  # clamp against extreme drift/vol inputs
+    j = np.arange(steps + 1, dtype=np.float64)
+    # terminal payoffs on node prices S * u^j * d^(steps-j)
+    mult = np.power(u, j) * np.power(d, steps - j)
+    values = np.maximum(sign * (S[:, None] * mult[None, :] - K), 0.0)
+    # backward induction with early exercise
+    for i in range(steps - 1, -1, -1):
+        cont = disc * (p * values[:, 1:i + 2]
+                       + (1.0 - p) * values[:, :i + 1])
+        mult_i = np.power(u, j[:i + 1]) * np.power(d, i - j[:i + 1])
+        ex = sign * (S[:, None] * mult_i[None, :] - K)
+        values = np.maximum(cont, np.maximum(ex, 0.0))
+    return values[:, 0]
+
+
 # --------------------------------------------------------------------------- #
 # per-candidate valuation
 # --------------------------------------------------------------------------- #
@@ -650,7 +696,8 @@ def _abstain(cand: Candidate, reason: str, **extra: Any) -> Dict[str, Any]:
 
 
 def reprice_candidate(cand: Candidate, scen: ScenarioSet,
-                      config: ValuationConfig
+                      config: ValuationConfig,
+                      mark_model: str = "bs",
                       ) -> Tuple[Optional[Dict[str, Any]],
                                  Optional[Dict[str, Any]]]:
     """Reprice the contract along the shared paths.
@@ -658,7 +705,17 @@ def reprice_candidate(cand: Candidate, scen: ScenarioSet,
     Returns (priced, abstain_row).  Exactly one is non-None.  ``priced``
     carries the mark matrix and entry context; costs/exits are applied by
     :func:`value_candidate` so friction stress can reuse the repricing.
+
+    ``mark_model`` selects the per-step pricing function only: ``"bs"``
+    (European BSM, the default and historical behavior) or ``"crr"``
+    (American CRR at ``config.crr_steps``).  Everything else — eligibility
+    gates, IV solved from the entry mid, the shared scenario paths
+    (common random numbers), the T_k schedule and the expiry-settle
+    convention — is identical by construction, so a BS-vs-CRR comparison
+    isolates the exercise-style/lattice difference and nothing else.
     """
+    if mark_model not in ("bs", "crr"):
+        raise ValueError(f"mark_model must be bs|crr, got {mark_model!r}")
     bid, ask = cand.quote
     if bid is None or ask is None:
         return None, _abstain(cand, "missing_quote")
@@ -723,13 +780,19 @@ def reprice_candidate(cand: Candidate, scen: ScenarioSet,
         T_k = T0 - (k * scen.step_minutes) / minutes_per_year
         if expires_in_sim and k == n_steps:
             T_k = min(T_k, 0.0)         # settle at intrinsic on expiry
-        marks[:, k] = _bs_price_vec(scen.prices[:, k], K, T_k, r, q,
-                                    sigma, opt_type)
+        if mark_model == "crr":
+            marks[:, k] = _crr_price_vec(scen.prices[:, k], K, T_k, r, q,
+                                         sigma, opt_type,
+                                         steps=config.crr_steps)
+        else:
+            marks[:, k] = _bs_price_vec(scen.prices[:, k], K, T_k, r, q,
+                                        sigma, opt_type)
 
     return {
         "marks": marks,
         "bid": bid, "ask": ask, "mid": mid,
         "sigma": sigma,
+        "mark_model": mark_model,
         "american_gap_pct": gap_pct,
         "expires_in_sim": expires_in_sim,
         "n_steps": n_steps,
