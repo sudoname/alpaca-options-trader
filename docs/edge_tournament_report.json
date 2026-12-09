@@ -1,0 +1,625 @@
+{
+  "artifacts": {
+    "dataset_bt1207.sqlite": "40534e8b974b1f0ec4d9f3564b1558af927474374d7c116c8f9074f15b4c745d",
+    "forecasts.jsonl": "f8b9718027f7f08846e712ac2dfb371242520286a367c08da8ccd50502faf71f",
+    "inference.jsonl": "0a1da4526cacfa674a7084ab048f5c19331ccf9a14565805250a49ef63951767",
+    "outcomes.jsonl": "721af901f8ebb5f00f1133a8d39588fad74c14de90187503a81d9a1c3533c4f0",
+    "protocol_spy_60m.json": "1cf0f59e837ec4495557f41466de6d5d124ede126b1e5f0d9d1488f7a06f2b19",
+    "statistics.json": "1c3442847ae9498597f6534d49c25fa8588c65cc9763c70ee72e673ac95169ce",
+    "tournament_results.json": "8110fc5d7be177c8e87a8c1fd2eaa3880c592f5e9a882cfd6512ca0288cf2bda"
+  },
+  "created_at_utc": "2026-12-09T15:55:49.137563+00:00",
+  "dataset": {
+    "accepted_candidates": 201,
+    "evaluation_window": [
+      "2026-11-27",
+      "2026-12-07"
+    ],
+    "models_trained_through": "2026-11-17",
+    "n_sessions": 7,
+    "sessions": [
+      "2026-11-27",
+      "2026-11-30",
+      "2026-12-01",
+      "2026-12-02",
+      "2026-12-03",
+      "2026-12-04",
+      "2026-12-07"
+    ]
+  },
+  "markdown_report": "docs/edge_tournament_report.md",
+  "notes": [
+    "ensemble decisions are identical to black_scholes on this dataset: rv-scale conditioning perturbs scenarios but never flips EV sign (investigated, legitimate).",
+    "7 sessions give very low statistical power; intervals are wide by construction.",
+    "Research artifacts under artifacts/ are intentionally uncommitted; hashes above pin the frozen runs."
+  ],
+  "promotion_gates": {
+    "all_gates_pass": false,
+    "enabled": false,
+    "evaluation": {
+      "absolute_ci_lower_positive": false,
+      "min_completed_trades_200": false,
+      "min_forward_paper_sessions_30": false,
+      "oos_expectancy_positive": false,
+      "paired_ci_vs_control_lower_positive": false,
+      "positive_at_friction_1_5": false,
+      "profit_factor_min_1_2": false
+    }
+  },
+  "schema_version": "edge_tournament_report.v1",
+  "statistics": {
+    "absolute": [
+      {
+        "arm": "control",
+        "ci": [
+          -766.8286,
+          298.8286
+        ],
+        "friction": "1.0",
+        "mean_daily": -170.4714,
+        "positive_lower_bound": false,
+        "status": "estimated"
+      },
+      {
+        "arm": "black_scholes",
+        "ci": [
+          -253.9286,
+          0.0
+        ],
+        "friction": "1.0",
+        "mean_daily": -62.5,
+        "positive_lower_bound": false,
+        "status": "estimated"
+      },
+      {
+        "arm": "crr",
+        "ci": [
+          -318.7143,
+          0.0
+        ],
+        "friction": "1.0",
+        "mean_daily": -82.9857,
+        "positive_lower_bound": false,
+        "status": "estimated"
+      },
+      {
+        "arm": "neural_network",
+        "ci": [
+          -179.7143,
+          152.1143
+        ],
+        "friction": "1.0",
+        "mean_daily": 2.0857,
+        "positive_lower_bound": false,
+        "status": "estimated"
+      },
+      {
+        "arm": "lightgbm",
+        "ci": [
+          -339.2286,
+          215.6571
+        ],
+        "friction": "1.0",
+        "mean_daily": -24.7143,
+        "positive_lower_bound": false,
+        "status": "estimated"
+      },
+      {
+        "arm": "ensemble",
+        "ci": [
+          -253.9286,
+          0.0
+        ],
+        "friction": "1.0",
+        "mean_daily": -62.5,
+        "positive_lower_bound": false,
+        "status": "estimated"
+      },
+      {
+        "arm": "control",
+        "ci": [
+          -831.8857,
+          250.7429
+        ],
+        "friction": "1.5",
+        "mean_daily": -217.85,
+        "positive_lower_bound": false,
+        "status": "estimated"
+      },
+      {
+        "arm": "black_scholes",
+        "ci": [
+          -153.6929,
+          36.75
+        ],
+        "friction": "1.5",
+        "mean_daily": -26.3286,
+        "positive_lower_bound": false,
+        "status": "estimated"
+      },
+      {
+        "arm": "crr",
+        "ci": [
+          -183.1071,
+          0.0
+        ],
+        "friction": "1.5",
+        "mean_daily": -38.4929,
+        "positive_lower_bound": false,
+        "status": "estimated"
+      },
+      {
+        "arm": "neural_network",
+        "ci": [
+          -217.4286,
+          108.7429
+        ],
+        "friction": "1.5",
+        "mean_daily": -16.3,
+        "positive_lower_bound": false,
+        "status": "estimated"
+      },
+      {
+        "arm": "lightgbm",
+        "ci": [
+          -360.9143,
+          213.7714
+        ],
+        "friction": "1.5",
+        "mean_daily": -29.4286,
+        "positive_lower_bound": false,
+        "status": "estimated"
+      },
+      {
+        "arm": "ensemble",
+        "ci": [
+          -153.6929,
+          36.75
+        ],
+        "friction": "1.5",
+        "mean_daily": -26.3286,
+        "positive_lower_bound": false,
+        "status": "estimated"
+      },
+      {
+        "arm": "control",
+        "ci": [
+          -888.1429,
+          210.3429
+        ],
+        "friction": "2.0",
+        "mean_daily": -265.2286,
+        "positive_lower_bound": false,
+        "status": "estimated"
+      },
+      {
+        "arm": "black_scholes",
+        "ci": [
+          -139.4286,
+          197.5714
+        ],
+        "friction": "2.0",
+        "mean_daily": 4.6571,
+        "positive_lower_bound": false,
+        "status": "estimated"
+      },
+      {
+        "arm": "crr",
+        "ci": [
+          -163.8286,
+          26.1429
+        ],
+        "friction": "2.0",
+        "mean_daily": -29.6286,
+        "positive_lower_bound": false,
+        "status": "estimated"
+      },
+      {
+        "arm": "neural_network",
+        "ci": [
+          -255.1429,
+          65.3714
+        ],
+        "friction": "2.0",
+        "mean_daily": -34.6857,
+        "positive_lower_bound": false,
+        "status": "estimated"
+      },
+      {
+        "arm": "lightgbm",
+        "ci": [
+          -382.6,
+          211.8857
+        ],
+        "friction": "2.0",
+        "mean_daily": -34.1429,
+        "positive_lower_bound": false,
+        "status": "estimated"
+      },
+      {
+        "arm": "ensemble",
+        "ci": [
+          -139.4286,
+          197.5714
+        ],
+        "friction": "2.0",
+        "mean_daily": 4.6571,
+        "positive_lower_bound": false,
+        "status": "estimated"
+      }
+    ],
+    "alpha": 0.05,
+    "correction": "bonferroni",
+    "family": {
+      "absolute_intervals": 18,
+      "paired_intervals": 15,
+      "total_comparisons": 33
+    },
+    "insufficient_data": false,
+    "method": "paired_session_block_bootstrap_vs_control",
+    "n_boot": 20000,
+    "paired_vs_control": [
+      {
+        "arm": "black_scholes",
+        "ci": [
+          -448.8571,
+          760.9714
+        ],
+        "friction": "1.0",
+        "mean_daily": 107.9714,
+        "positive_lower_bound": false,
+        "status": "estimated"
+      },
+      {
+        "arm": "crr",
+        "ci": [
+          -344.9429,
+          741.7429
+        ],
+        "friction": "1.0",
+        "mean_daily": 87.4857,
+        "positive_lower_bound": false,
+        "status": "estimated"
+      },
+      {
+        "arm": "neural_network",
+        "ci": [
+          -245.0286,
+          749.8714
+        ],
+        "friction": "1.0",
+        "mean_daily": 172.5571,
+        "positive_lower_bound": false,
+        "status": "estimated"
+      },
+      {
+        "arm": "lightgbm",
+        "ci": [
+          -496.9143,
+          784.4
+        ],
+        "friction": "1.0",
+        "mean_daily": 145.7571,
+        "positive_lower_bound": false,
+        "status": "estimated"
+      },
+      {
+        "arm": "ensemble",
+        "ci": [
+          -448.8571,
+          760.9714
+        ],
+        "friction": "1.0",
+        "mean_daily": 107.9714,
+        "positive_lower_bound": false,
+        "status": "estimated"
+      },
+      {
+        "arm": "black_scholes",
+        "ci": [
+          -333.9929,
+          832.9571
+        ],
+        "friction": "1.5",
+        "mean_daily": 191.5214,
+        "positive_lower_bound": false,
+        "status": "estimated"
+      },
+      {
+        "arm": "crr",
+        "ci": [
+          -342.8214,
+          830.1857
+        ],
+        "friction": "1.5",
+        "mean_daily": 179.3571,
+        "positive_lower_bound": false,
+        "status": "estimated"
+      },
+      {
+        "arm": "neural_network",
+        "ci": [
+          -212.8571,
+          805.7357
+        ],
+        "friction": "1.5",
+        "mean_daily": 201.55,
+        "positive_lower_bound": false,
+        "status": "estimated"
+      },
+      {
+        "arm": "lightgbm",
+        "ci": [
+          -464.4286,
+          832.9571
+        ],
+        "friction": "1.5",
+        "mean_daily": 188.4214,
+        "positive_lower_bound": false,
+        "status": "estimated"
+      },
+      {
+        "arm": "ensemble",
+        "ci": [
+          -333.9929,
+          832.9571
+        ],
+        "friction": "1.5",
+        "mean_daily": 191.5214,
+        "positive_lower_bound": false,
+        "status": "estimated"
+      },
+      {
+        "arm": "black_scholes",
+        "ci": [
+          -287.0857,
+          933.6286
+        ],
+        "friction": "2.0",
+        "mean_daily": 269.8857,
+        "positive_lower_bound": false,
+        "status": "estimated"
+      },
+      {
+        "arm": "crr",
+        "ci": [
+          -287.0857,
+          896.9429
+        ],
+        "friction": "2.0",
+        "mean_daily": 235.6,
+        "positive_lower_bound": false,
+        "status": "estimated"
+      },
+      {
+        "arm": "neural_network",
+        "ci": [
+          -194.0,
+          861.6
+        ],
+        "friction": "2.0",
+        "mean_daily": 230.5429,
+        "positive_lower_bound": false,
+        "status": "estimated"
+      },
+      {
+        "arm": "lightgbm",
+        "ci": [
+          -436.1429,
+          894.1143
+        ],
+        "friction": "2.0",
+        "mean_daily": 231.0857,
+        "positive_lower_bound": false,
+        "status": "estimated"
+      },
+      {
+        "arm": "ensemble",
+        "ci": [
+          -287.0857,
+          933.6286
+        ],
+        "friction": "2.0",
+        "mean_daily": 269.8857,
+        "positive_lower_bound": false,
+        "status": "estimated"
+      }
+    ],
+    "per_interval_tail": 0.0007575757575757576,
+    "seed": 42,
+    "summary": {
+      "absolute_positive_lower_bounds": [],
+      "paired_improvements_supported": []
+    }
+  },
+  "study": {
+    "conclusion": "No challenger shows a statistically supported improvement over the frozen control and no arm has a positive absolute lower bound after 33-way Bonferroni correction; all promotion gates fail.",
+    "horizon_minutes": 60,
+    "promotion_eligible": false,
+    "status": "preregistered_negative",
+    "underlying": "SPY"
+  },
+  "tournament": {
+    "arms": {
+      "black_scholes": {
+        "1.0": {
+          "abstained_below_threshold": 0,
+          "accepted": 35,
+          "completed": 35,
+          "expectancy_per_trade": -12.5,
+          "net_pnl": -437.5,
+          "profit_factor": 0.7606,
+          "win_rate": 0.4
+        },
+        "1.5": {
+          "abstained_below_threshold": 0,
+          "accepted": 14,
+          "completed": 14,
+          "expectancy_per_trade": -13.1643,
+          "net_pnl": -184.3,
+          "profit_factor": 0.7105,
+          "win_rate": 0.4286
+        },
+        "2.0": {
+          "abstained_below_threshold": 0,
+          "accepted": 9,
+          "completed": 9,
+          "expectancy_per_trade": 3.6222,
+          "net_pnl": 32.6,
+          "profit_factor": 1.0985,
+          "win_rate": 0.4444
+        }
+      },
+      "control": {
+        "1.0": {
+          "abstained_below_threshold": 0,
+          "accepted": 201,
+          "completed": 201,
+          "expectancy_per_trade": -5.9368,
+          "net_pnl": -1193.3,
+          "profit_factor": 0.8177,
+          "win_rate": 0.393
+        },
+        "1.5": {
+          "abstained_below_threshold": 0,
+          "accepted": 201,
+          "completed": 201,
+          "expectancy_per_trade": -7.5868,
+          "net_pnl": -1524.95,
+          "profit_factor": 0.774,
+          "win_rate": 0.393
+        },
+        "2.0": {
+          "abstained_below_threshold": 0,
+          "accepted": 201,
+          "completed": 201,
+          "expectancy_per_trade": -9.2368,
+          "net_pnl": -1856.6,
+          "profit_factor": 0.733,
+          "win_rate": 0.3731
+        }
+      },
+      "crr": {
+        "1.0": {
+          "abstained_below_threshold": 0,
+          "accepted": 53,
+          "completed": 53,
+          "expectancy_per_trade": -10.9604,
+          "net_pnl": -580.9,
+          "profit_factor": 0.76,
+          "win_rate": 0.4151
+        },
+        "1.5": {
+          "abstained_below_threshold": 0,
+          "accepted": 31,
+          "completed": 31,
+          "expectancy_per_trade": -8.6919,
+          "net_pnl": -269.45,
+          "profit_factor": 0.8353,
+          "win_rate": 0.4516
+        },
+        "2.0": {
+          "abstained_below_threshold": 0,
+          "accepted": 14,
+          "completed": 14,
+          "expectancy_per_trade": -14.8143,
+          "net_pnl": -207.4,
+          "profit_factor": 0.6808,
+          "win_rate": 0.4286
+        }
+      },
+      "ensemble": {
+        "1.0": {
+          "abstained_below_threshold": 0,
+          "accepted": 35,
+          "completed": 35,
+          "expectancy_per_trade": -12.5,
+          "net_pnl": -437.5,
+          "profit_factor": 0.7606,
+          "win_rate": 0.4
+        },
+        "1.5": {
+          "abstained_below_threshold": 0,
+          "accepted": 14,
+          "completed": 14,
+          "expectancy_per_trade": -13.1643,
+          "net_pnl": -184.3,
+          "profit_factor": 0.7105,
+          "win_rate": 0.4286
+        },
+        "2.0": {
+          "abstained_below_threshold": 0,
+          "accepted": 9,
+          "completed": 9,
+          "expectancy_per_trade": 3.6222,
+          "net_pnl": 32.6,
+          "profit_factor": 1.0985,
+          "win_rate": 0.4444
+        }
+      },
+      "lightgbm": {
+        "1.0": {
+          "abstained_below_threshold": 0,
+          "accepted": 20,
+          "completed": 20,
+          "expectancy_per_trade": -8.65,
+          "net_pnl": -173.0,
+          "profit_factor": 0.8156,
+          "win_rate": 0.5
+        },
+        "1.5": {
+          "abstained_below_threshold": 0,
+          "accepted": 20,
+          "completed": 20,
+          "expectancy_per_trade": -10.3,
+          "net_pnl": -206.0,
+          "profit_factor": 0.7842,
+          "win_rate": 0.5
+        },
+        "2.0": {
+          "abstained_below_threshold": 0,
+          "accepted": 20,
+          "completed": 20,
+          "expectancy_per_trade": -11.95,
+          "net_pnl": -239.0,
+          "profit_factor": 0.7539,
+          "win_rate": 0.5
+        }
+      },
+      "neural_network": {
+        "1.0": {
+          "abstained_below_threshold": 0,
+          "accepted": 78,
+          "completed": 78,
+          "expectancy_per_trade": 0.1872,
+          "net_pnl": 14.6,
+          "profit_factor": 1.0047,
+          "win_rate": 0.4615
+        },
+        "1.5": {
+          "abstained_below_threshold": 0,
+          "accepted": 78,
+          "completed": 78,
+          "expectancy_per_trade": -1.4628,
+          "net_pnl": -114.1,
+          "profit_factor": 0.9643,
+          "win_rate": 0.4615
+        },
+        "2.0": {
+          "abstained_below_threshold": 0,
+          "accepted": 78,
+          "completed": 78,
+          "expectancy_per_trade": -3.1128,
+          "net_pnl": -242.8,
+          "profit_factor": 0.9257,
+          "win_rate": 0.4487
+        }
+      }
+    },
+    "frictions": [
+      "1.0",
+      "1.5",
+      "2.0"
+    ]
+  }
+}
