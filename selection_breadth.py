@@ -10,11 +10,15 @@ Thresholds were registered from the decision-time candidate stream only —
 outcomes were never consulted (SELECTION_BREADTH_EXPERIMENT.md §2).
 """
 
+import re
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Iterable, Mapping, Optional, Sequence
 
 BREADTH_PREFIX = "breadth"
+
+# Recorded entry days are date.isoformat() strings. See _entry_day.
+_ISO_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 @dataclass(frozen=True)
@@ -32,9 +36,15 @@ def _entry_day(entry: Mapping) -> Optional[date]:
     raw = entry.get("day")
     if isinstance(raw, date):
         return raw
+    # Strict YYYY-MM-DD only. Python >= 3.11 fromisoformat() also accepts
+    # compact ("20261208") and week-date forms, which would make this
+    # documented-deterministic gate depend on the interpreter version for
+    # malformed rows (ints, etc.). Recorded days are always isoformat().
+    if not isinstance(raw, str) or not _ISO_DAY.fullmatch(raw):
+        return None
     try:
-        return date.fromisoformat(str(raw))
-    except (TypeError, ValueError):
+        return date.fromisoformat(raw)
+    except ValueError:
         return None
 
 
