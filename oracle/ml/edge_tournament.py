@@ -18,6 +18,9 @@ def replay(rows, fee=0.65, slippage=0.01, friction=1.0):
     cost=2*friction*(fee+100*slippage)
     trades=defaultdict(list)
     seen=set()
+    missing=defaultdict(int)
+    rejected=defaultdict(int)
+    daily=defaultdict(lambda: defaultdict(float))
     sessions=set()
     for row in rows:
         key=row["candidate_id"]
@@ -32,22 +35,29 @@ def replay(rows, fee=0.65, slippage=0.01, friction=1.0):
         for model in MODELS:
             score=scores.get(model)
             if score is None:
+                missing[model]+=1
                 continue
             score=float(score)
             if not math.isfinite(score) or score<0:
                 raise ValueError("invalid forecast")
             if 100*(score-ask)>cost:
-                trades[model].append(100*(bid-ask)-cost)
+                pnl=100*(bid-ask)-cost
+                trades[model].append(pnl)
+                daily[model][row['session']]+=pnl
+            else:
+                rejected[model]+=1
     result={}
     for model in MODELS:
         pnl=trades[model]
         gains=sum(x for x in pnl if x>0)
         losses=-sum(x for x in pnl if x<0)
         result[model]={"trades":len(pnl),"abstentions":len(seen)-len(pnl),
+                       "missing_score":missing[model],"below_threshold":rejected[model],
                        "net_pnl":sum(pnl),"expectancy":sum(pnl)/len(pnl) if pnl else None,
                        "profit_factor":gains/losses if losses else None,
                        "promotion_eligible":False}
-    return {"candidate_count":len(seen),"sessions":len(sessions),
+    from oracle.ml.edge_statistics import paired_intervals
+    return {"paired_vs_control":paired_intervals(daily, sessions, MODELS), "candidate_count":len(seen),"sessions":len(sessions),
             "provenance":"quote_proxy_unverified","friction":friction,"models":result}
 
 def main():
