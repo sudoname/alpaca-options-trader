@@ -102,6 +102,52 @@ The bot uses a weighted scoring system:
 - `requirements.txt`: Python dependencies
 - `.env.example`: Template for API credentials
 
+## Mean-reversion research integration
+
+`mean_reversion_integration.py` connects the registered mean-reversion rules
+(`mean_reversion_research.signals`) to recorded option quotes, offline only —
+it reads local files and never a broker. For each schedule entry it selects
+one contract causally from `quote_capture.py` JSONL ticks (only ticks at or
+before the decision timestamp; the recorded quote age is extended by the time
+elapsed since capture, so staleness stays honest), applies fail-closed
+research risk limits mirroring the live engine's budget/spread knobs, and
+values the surviving schedule with `mean_reversion_options.replay_options` —
+fills on the adverse side of the recorded NBBO with slippage, fees, depth
+caps, and latency from `research_replay.ExecutionModel`. Blocked entries are
+reported with their reasons and ledgered as abstentions; missing or stale
+exit quotes leave the modeled position explicitly unresolved, never marked
+from the underlying.
+
+Runs are written into the shadow ledger (`mean_reversion_ledger.Ledger`) as
+idempotent research cohorts keyed by a protocol hash of strategy, quantity,
+execution model, and risk limits — re-recording writes zero new events, and a
+conflicting payload for an existing event identity raises. `accounting()`
+rebuilds per-strategy/contract books (position, cash, fees, decisions, fills,
+marks, abstentions, realized) from the ledger read-only; a flat book's
+realized cash matches the replay's net. `walk_forward()` is a chronological
+expanding-window baseline on the underlying bars (embargo gap, train-only
+scaler, pure-stdlib logistic model vs the registered rule and the
+train-majority class). `promotion_gate()` is mechanical and always returns
+BLOCK, naming the missing evidence.
+
+Reproduce:
+
+```bash
+python -m pytest -q                       # full suite, network-free
+python mean_reversion_integration.py \
+  --bars bars.json --quotes-dir quote_ticks \
+  --db mr_research.db --walk-forward      # replay + ledger + books (JSON)
+python mean_reversion_integration.py --status --db mr_research.db
+```
+
+Missing evidence: alpaca-py 0.42.0 exposes no historical option-quote API and
+this account is not OPRA-entitled, so executable quotes exist only from the
+forward capture started by `quote_capture.py` — committed results use test
+fixtures. `nn`/`lightgbm` exist only as ledger arm names; no model families
+are implemented here. No paper or live submission path is exercised by this
+research tooling. Until that evidence exists, `promotion_gate()` blocks
+promotion unconditionally.
+
 ## Important Notes
 
 - **Paper Trading**: Always test with paper trading first
