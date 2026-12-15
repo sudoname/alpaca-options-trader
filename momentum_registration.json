@@ -1,0 +1,17 @@
+{
+  "id": "momentum-pullback-v1",
+  "date": "2026-12-14",
+  "instrument": "calls",
+  "protocol_sha256": "f5c73a139f148d60feb216b43b2e47bcc3f7815e8ff83e57f0d374d16afb5981",
+  "arms": [
+    "sma",
+    "ema",
+    "two",
+    "atr",
+    "low",
+    "three",
+    "random_sma",
+    "random_atr"
+  ],
+  "plan": "Spec governs. $100000 per sleeve, one position per ticker, tick .01, Wilder ATR. Match offline without replacement within split and YYYY-MM using max return in 10 percentage point bins and signal close risk in 1 percentage point bins. Replay all candidates chronologically independently of matching. Pair completed common entry IDs for exit effects and matched pairs for entry and interaction. Mean paired net R by entry date, circular session blocks. H1 sma and atr vs corresponding random, H2 sma vs each other bounce exit, H3 sma entry advantage minus atr entry advantage. Bonferroni 24 across eight contrasts x three costs, two-sided 95% intervals. Only holdout confirmatory. Calls use opening quotes, first executable event snapshot at underlying trigger and closing bid marks. Missing exit freezes position. No promotion."
+}
