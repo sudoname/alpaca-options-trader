@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "arms": {
+    "VRP-01": "ATM30 cash secured",
+    "VRP-02": "30P15",
+    "VRP-03": "30P25",
+    "VRP-04": "45P15",
+    "VRP-05": "45P25",
+    "VRP-06": "30P25 RV20 below IV30",
+    "VRP-07": "30P15 C15",
+    "VRP-08": "30P25 unfiltered common eligible",
+    "VRP-09": "SPY total return",
+    "VRP-10": "Treasury"
+  },
+  "status": "BLOCKED until audited manifest and independent data freeze",
+  "split": "train through 2021, validation 2022-2026, holdout 2027-2036 prospective only",
+  "execution": "First exchange session 10:30 ET. OPRA age <=60s, displayed size, $5 wings, nearest expiry +/-5 days then nearest delta. Cross each leg plus $0.01 adverse and $0.68 fees per contract. Double friction around mid. One package per sleeve, $100k each, separate $1m secured benchmark. Cash earns observed simple Treasury return. Physical expiry or documented early assignment and immediate flatten at executable stock/wing prices. Compare spreads to cash except 06 vs 08 on common eligible dates, also report calendar.",
+  "block": 3,
+  "minimum": 60,
+  "periods": 12,
+  "inference": "10000 joint circular blocks seed 20261217. Holm one-sided and Bonferroni lower bounds. 80% power target at 3% annual excess using block variance. PF >=1.25, drawdown <=20%, positive net and double-cost excess. No automatic promotion."
+}
