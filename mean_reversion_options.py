@@ -7,6 +7,11 @@ from mean_reversion_replay import replay
 from research_replay import simulate_fill
 
 
+def _date(ts):
+    """Calendar date of an ISO timestamp; accepts a trailing 'Z' on Python 3.10."""
+    return datetime.fromisoformat(str(ts).replace("Z", "+00:00")).date()
+
+
 def replay_options(bars, strategy, contracts, quotes, model, *, quantity=1):
     """Compare signals using archived decisions and executable contract quotes.
 
@@ -58,7 +63,7 @@ def replay_options(bars, strategy, contracts, quotes, model, *, quantity=1):
         if remaining:
             row["status"] = "exit_" + sale["status"]
             continue
-        days = (datetime.fromisoformat(exit_time).date() - datetime.fromisoformat(entry).date()).days
+        days = (_date(exit_time) - _date(entry)).days
         carry = days * opened * model.effective_cost().overnight_carry_per_contract_per_day
         row.update(status="closed", net_usd=round(purchase["cash"] + sale["cash"] - carry, 6))
 

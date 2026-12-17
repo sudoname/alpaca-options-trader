@@ -29,6 +29,18 @@ class OptionReplayTests(unittest.TestCase):
         self.assertEqual(trade['status'], 'closed')
         self.assertEqual(trade['net_usd'], 169.92)
 
+    def test_zulu_timestamps_close_with_carry(self):
+        bars = [Bar(b.timestamp + 'T20:00:00Z', b.open, b.high, b.low, b.close)
+                for b in self.bars]
+        entry, exit_ = bars[2].timestamp, bars[3].timestamp
+        report = replay_options(bars, 'williams', {entry: self.symbol},
+                                {(entry, self.symbol): self.quote,
+                                 (exit_, self.symbol): {**self.quote, 'bid': 3, 'ask': 3.1}},
+                                self.model, quantity=3)
+        trade, = report['ledger']
+        self.assertEqual(trade['status'], 'closed')
+        self.assertEqual(trade['net_usd'], 169.92)
+
     def test_no_substitute_for_stale_exit_quote(self):
         self.quotes[self.exit, self.symbol]['quote_age_s'] = 61
         report = replay_options(self.bars, 'williams', self.contracts, self.quotes, self.model)
