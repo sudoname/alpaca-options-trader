@@ -528,7 +528,8 @@ def run(directory):
         "registration drift",
     )
     require(
-        digest((ROOT / "MOMENTUM_PULLBACK_SPEC.md").read_text(encoding="utf-8").encode())
+        # Preserve the original Windows registration digest on every platform.
+        digest((ROOT / "MOMENTUM_PULLBACK_SPEC.md").read_text(encoding="cp1252").encode())
         == REG["protocol_sha256"],
         "protocol drift",
     )
